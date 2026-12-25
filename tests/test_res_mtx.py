@@ -589,3 +589,47 @@ def test_dixon_matrix_sparse_factor_modes_and_progress(tmp_path: Path) -> None:
         loaded_mtx, _ = load_output_matrix(out_file)
         assert sp.simplify(loaded_mtx - ref_mtx) == sp.zeros(*ref_mtx.shape)
 
+
+def test_mtx2slp_poly_cse_mode_and_progress(tmp_path: Path) -> None:
+    """Verify fast 'poly' CSE mode matches exact determinant, handles duplicates, and emits logs."""
+    mat, doc = load_output_matrix(REPO_ROOT / "output.yaml")
+    a, t = sp.symbols("a t")
+    expected_det = sp.expand(mat.det())
+
+    logs: list[str] = []
+    slp_poly = matrix_to_slp(
+        mat,
+        doc,
+        use_cse=True,
+        cse_mode="poly",
+        progress_cb=logs.append,
+    )
+    assert any("[2/4]" in line for line in logs)
+    assert any("[3/4]" in line and "'poly'" in line for line in logs)
+    assert "m0 :=" in slp_poly
+
+    for a_val, t_val in [(2, 3), (-5, 7), (11, -13)]:
+        got = _eval_slp_file(slp_poly, {"a": a_val, "t": t_val})
+        want = int(expected_det.subs({a: a_val, t: t_val}))
+        assert got == want
+
+    # Verify CLI --cse-mode poly --quiet and modular vs exact max-minor parity
+    ksy_yaml = tmp_path / "ksy.yaml"
+    run_problem_to_dixon_matrix(
+        input_path=REPO_ROOT / "pol-systems" / "KSY94-exp.yaml",
+        output_path=ksy_yaml,
+        enforce_timeout=False,
+        quiet=True,
+    )
+    ksy_mat, ksy_doc = load_output_matrix(ksy_yaml)
+    mod_rows, mod_cols = select_max_rank_minor(ksy_mat, ksy_doc["variables"], exact=False)
+    ex_rows, ex_cols = select_max_rank_minor(ksy_mat, ksy_doc["variables"], exact=True)
+    assert (mod_rows, mod_cols) == (ex_rows, ex_cols)
+
+    out_slp = tmp_path / "ksy_poly_cse.slp"
+    rc = mtx2slp_cli_main(
+        ["-i", str(ksy_yaml), "-o", str(out_slp), "--max-minor", "--cse", "--cse-mode", "poly", "-q"]
+    )
+    assert rc == 0
+    assert out_slp.exists()
+

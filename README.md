@@ -239,8 +239,10 @@ python mtx2slp.py -i ksy94-output.yaml -o ksy94.slp --max-minor
 | `--rows INDICES` | All rows | Comma-separated 0-based row indices for a submatrix |
 | `--cols INDICES` | All cols | Comma-separated 0-based column indices for a submatrix |
 | `--max-minor` | `False` | Extract a maximal-rank square submatrix (for rectangular/rank-deficient matrices) |
-| `--cse` | `False` | Apply SymPy common subexpression elimination across matrix entries |
+| `--cse` | `False` | Apply common subexpression elimination across matrix entries |
+| `--cse-mode {auto,poly,sympy}` | `auto` | CSE mode when `--cse` is set: `auto` (`sympy` for small matrices, fast polynomial monomial+duplicate CSE for large matrices), `poly`, or `sympy` |
 | `--no-comments` | `False` | Omit `#` header comments |
+| `-q`, `--quiet` | `False` | Suppress step-by-step progress log messages on stderr |
 
 ### Example 5: Using the Python API Directly
 

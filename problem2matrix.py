@@ -339,11 +339,21 @@ def build_program_metadata(
     }
 
 
-def load_output_matrix(path: Union[str, Path]) -> Tuple[sp.Matrix, Dict[str, Any]]:
-    """Load an output YAML file back into a SymPy Matrix and full document dict."""
+_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+_YAML_DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
+
+
+def load_output_sparse(
+    path: Union[str, Path],
+) -> Tuple[Tuple[int, int], List[Tuple[int, int, str]], Dict[str, Any]]:
+    """Fast loader returning ``((n_rows, n_cols), [(r0, c0, value_str), ...], doc)``.
+
+    Avoids SymPy ``parse_expr`` overhead for large matrices (e.g. PDE 122x122).
+    Coordinates ``(r0, c0)`` are normalized to 0-based indices.
+    """
     path = Path(path)
     with path.open("r", encoding="utf-8") as fh:
-        doc = yaml.safe_load(fh)
+        doc = yaml.load(fh, Loader=_YAML_LOADER)
 
     if doc.get("status") != "SUCCESS":
         raise RuntimeError(
@@ -351,21 +361,26 @@ def load_output_matrix(path: Union[str, Path]) -> Tuple[sp.Matrix, Dict[str, Any
         )
 
     mtx_info = doc["matrix"]
-    n_rows, n_cols = mtx_info["shape"]
+    n_rows, n_cols = int(mtx_info["shape"][0]), int(mtx_info["shape"][1])
+    offset = 1 if mtx_info.get("indexing") == "1-based" else 0
+    entries = [
+        (int(item["row"]) - offset, int(item["col"]) - offset, str(item["value"]))
+        for item in mtx_info.get("entries", [])
+    ]
+    return (n_rows, n_cols), entries, doc
+
+
+def load_output_matrix(path: Union[str, Path]) -> Tuple[sp.Matrix, Dict[str, Any]]:
+    """Load an output YAML file back into a SymPy Matrix and full document dict."""
+    (n_rows, n_cols), entries, doc = load_output_sparse(path)
     var_names = doc.get("variables", [])
     sym_table = {v: sp.Symbol(v) for v in var_names}
 
-    offset = 1 if mtx_info.get("indexing") == "1-based" else 0
     grid = [[sp.S.Zero] * n_cols for _ in range(n_rows)]
-    for item in mtx_info.get("entries", []):
-        r = int(item["row"]) - offset
-        c = int(item["col"]) - offset
-        grid[r][c] = parse_polynomial(str(item["value"]), sym_table)
+    for r, c, val_str in entries:
+        grid[r][c] = parse_polynomial(val_str, sym_table)
 
     return sp.Matrix(n_rows, n_cols, lambda r, c: grid[r][c]), doc
-
-
-_YAML_DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 
 
 def write_output_yaml(document: Dict[str, Any], path: Union[str, Path]) -> None:
