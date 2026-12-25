@@ -13,6 +13,7 @@ from lib.dixon import (
     cancelation_div_matrix,
     cancelation_matrix,
     dixon_matrix,
+    dixon_matrix_sparse,
     dixon_mults,
     dixon_polynomial,
     lambda_matrix,
@@ -556,4 +557,35 @@ def test_mtx2slp_identifier_validation_and_disambiguation() -> None:
     assert "mtx_0 := array(`sparse`, 1..2, 1..2, [" in slp_text
     assert "result_0 := det(mtx_0);" in slp_text
     assert _eval_slp_file(slp_text, {"mtx": 7, "result": 11}) == 77
+
+
+def test_dixon_matrix_sparse_factor_modes_and_progress(tmp_path: Path) -> None:
+    """All factor modes (auto, full, content, none) must produce algebraically identical matrices."""
+    prb = load_problem(REPO_ROOT / "input.yaml")
+    ref_mtx, ref_rh, ref_ch = dixon_matrix(prb.polynomials, prb.variables)
+
+    for mode in ("auto", "full", "content", "none"):
+        logs: list[str] = []
+        shape, rh, ch, entries = dixon_matrix_sparse(
+            prb.polynomials,
+            prb.variables,
+            factor_mode=mode,
+            power_op="^",
+            progress_cb=logs.append,
+        )
+        assert shape == ref_mtx.shape
+        assert len(entries) == 24
+        assert any("[3/5]" in line for line in logs)
+
+        out_file = tmp_path / f"lorentz_{mode}.yaml"
+        run_problem_to_dixon_matrix(
+            input_path=REPO_ROOT / "input.yaml",
+            output_path=out_file,
+            factor_mode=mode,
+            power_op="^",
+            enforce_timeout=False,
+            quiet=True,
+        )
+        loaded_mtx, _ = load_output_matrix(out_file)
+        assert sp.simplify(loaded_mtx - ref_mtx) == sp.zeros(*ref_mtx.shape)
 

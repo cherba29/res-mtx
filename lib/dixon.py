@@ -11,13 +11,17 @@ Implements:
 from __future__ import annotations
 
 import itertools
+import math
 import random
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
+import time
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import sympy as sp
 from sympy.polys.matrices import DomainMatrix
 
 from .dialytic import construct_dialytic_matrix, sort_monomials
+
+ProgressCallback = Callable[[str], None]
 
 
 def _normalize_vars(variables: Sequence[Union[str, sp.Symbol]]) -> List[sp.Symbol]:
@@ -78,7 +82,398 @@ def _exact_divided_difference(
     return quot.as_expr()
 
 
-def _det_gentleman_johnson(dm: DomainMatrix) -> object:
+def _emit_progress(progress_cb: Optional[ProgressCallback], msg: str) -> None:
+    if progress_cb is not None:
+        progress_cb(msg)
+
+
+def _format_scalar(coeff: Any) -> Tuple[bool, str]:
+    """Return ``(is_negative, abs_str)`` for an integer or rational domain element."""
+    if hasattr(coeff, "denominator") and int(coeff.denominator) != 1:
+        num = int(coeff.numerator)
+        den = int(coeff.denominator)
+        neg = num < 0
+        return neg, f"({abs(num)}/{den})"
+    val = int(coeff)
+    return (val < 0), str(abs(val))
+
+
+def _poly_dict_to_str(
+    cd: Dict[Tuple[int, ...], Any],
+    param_names: Sequence[str],
+    power_op: str = "**",
+) -> str:
+    """Format a polynomial dict ``{exps_tuple: coeff}`` directly to string without SymPy Expr."""
+    if not cd:
+        return "0"
+    parts: List[str] = []
+    # Sort by total degree descending, then lexicographically descending
+    for exps, coeff in sorted(
+        cd.items(), key=lambda kv: (sum(kv[0]), kv[0]), reverse=True
+    ):
+        if coeff == 0:
+            continue
+        neg, abs_str = _format_scalar(coeff)
+        mons: List[str] = []
+        for name, exp in zip(param_names, exps):
+            if exp == 1:
+                mons.append(name)
+            elif exp > 1:
+                mons.append(f"{name}{power_op}{exp}")
+        if not mons:
+            body = abs_str
+        elif abs_str == "1":
+            body = "*".join(mons)
+        else:
+            body = f"{abs_str}*" + "*".join(mons)
+
+        if not parts:
+            parts.append(f"-{body}" if neg else body)
+        else:
+            parts.append((" - " if neg else " + ") + body)
+    return "".join(parts) if parts else "0"
+
+
+def _format_ring_factor_list(
+    coeff: Any,
+    factors: Sequence[Tuple[Any, int]],
+    param_names: Sequence[str],
+    power_op: str = "**",
+) -> str:
+    """Format ``PolyElement.factor_list()`` output directly to a compact factored string."""
+    if not factors:
+        neg, abs_str = _format_scalar(coeff)
+        # Strip outer parens for standalone rational like (-1/2) -> -1/2
+        if abs_str.startswith("(") and abs_str.endswith(")"):
+            abs_str = abs_str[1:-1]
+        return f"-{abs_str}" if neg else abs_str
+
+    neg, abs_str = _format_scalar(coeff)
+
+    mono_parts: List[Tuple[str, str]] = []
+    poly_parts: List[Tuple[int, str, str]] = []
+    for fac_elem, mult in factors:
+        fac_dict = dict(fac_elem.items())
+        n_terms = len(fac_dict)
+        raw = _poly_dict_to_str(fac_dict, param_names, power_op=power_op)
+        if n_terms == 1:
+            if mult == 1:
+                formatted = raw
+            elif "*" in raw or power_op in raw or raw.startswith("-"):
+                formatted = f"({raw}){power_op}{mult}"
+            else:
+                formatted = f"{raw}{power_op}{mult}"
+            mono_parts.append((raw, formatted))
+        else:
+            if mult == 1:
+                formatted = f"({raw})"
+            else:
+                formatted = f"({raw}){power_op}{mult}"
+            poly_parts.append((n_terms, raw, formatted))
+
+    mono_parts.sort(key=lambda x: x[0])
+    poly_parts.sort(key=lambda x: (x[0], x[1]))
+
+    all_parts = [p[1] for p in mono_parts] + [p[2] for p in poly_parts]
+
+    # Drop unnecessary outer parens for a single un-exponentiated polynomial with coeff == 1
+    if (
+        not neg
+        and abs_str == "1"
+        and len(all_parts) == 1
+        and len(poly_parts) == 1
+        and all_parts[0].startswith("(")
+        and all_parts[0].endswith(")")
+        and f"){power_op}" not in all_parts[0]
+    ):
+        return all_parts[0][1:-1]
+
+    joined = "*".join(all_parts)
+    if abs_str == "1":
+        return f"-{joined}" if neg else joined
+    prefix = f"-{abs_str}" if neg else abs_str
+    return f"{prefix}*{joined}"
+
+
+def _format_content_factored(
+    cd: Dict[Tuple[int, ...], Any],
+    param_names: Sequence[str],
+    power_op: str = "**",
+) -> str:
+    """Fast O(terms) content + monomial-GCD factoring for an integer polynomial dict.
+
+    Pulls out the integer GCD, common monomial powers (e.g. ``a^4*b^2``), and
+    leading sign without performing expensive multivariate algebraic factorization.
+    """
+    if not cd:
+        return "0"
+    if len(cd) == 1:
+        return _poly_dict_to_str(cd, param_names, power_op=power_op)
+
+    n_params = len(param_names)
+    items = list(cd.items())
+    g = 0
+    for _, c in items:
+        g = math.gcd(g, abs(int(c)))
+        if g == 1:
+            break
+    if g == 0:
+        return "0"
+
+    min_exps = [min(exps[i] for exps, _ in items) for i in range(n_params)]
+    has_mon = any(e > 0 for e in min_exps)
+
+    lead_exps = max(cd.keys(), key=lambda e: (sum(e), e))
+    lead_neg = int(cd[lead_exps]) < 0
+    sign = -1 if lead_neg else 1
+
+    if g == 1 and not has_mon and not lead_neg:
+        return _poly_dict_to_str(cd, param_names, power_op=power_op)
+
+    reduced = {
+        tuple(exps[i] - min_exps[i] for i in range(n_params)): (int(c) // g) * sign
+        for exps, c in items
+    }
+    inner = _poly_dict_to_str(reduced, param_names, power_op=power_op)
+
+    mon_parts: List[str] = []
+    for name, exp in zip(param_names, min_exps):
+        if exp == 1:
+            mon_parts.append(name)
+        elif exp > 1:
+            mon_parts.append(f"{name}{power_op}{exp}")
+
+    prefix_parts: List[str] = []
+    if g != 1:
+        prefix_parts.append(str(g))
+    prefix_parts.extend(mon_parts)
+
+    if not prefix_parts:
+        return f"-({inner})" if lead_neg else inner
+    prefix = "*".join(prefix_parts)
+    if lead_neg:
+        prefix = f"-{prefix}"
+    return f"{prefix}*({inner})"
+
+
+def _canonical_cell_key(
+    cd: Dict[Tuple[int, ...], Any],
+) -> Tuple[int, Tuple[Tuple[Tuple[int, ...], int], ...]]:
+    """Sign-normalized hashable key for caching polynomial factorizations across identical cells."""
+    items = sorted(cd.items())
+    first_coeff = int(items[0][1])
+    sign = -1 if first_coeff < 0 else 1
+    if sign == -1:
+        norm = tuple((exps, -int(c)) for exps, c in items)
+    else:
+        norm = tuple((exps, int(c)) for exps, c in items)
+    return sign, norm
+
+
+def _packed_pmul_add(
+    acc: Dict[int, int],
+    a: Dict[int, int],
+    b: Dict[int, int],
+    sign: int,
+) -> None:
+    """In-place ``acc += sign * (a * b)`` on packed-exponent integer polynomial dicts."""
+    if not a or not b:
+        return
+    if len(a) > len(b):
+        a, b = b, a
+    b_items = list(b.items())
+    if sign == 1:
+        for ka, va in a.items():
+            for kb, vb in b_items:
+                k = ka + kb
+                if k in acc:
+                    acc[k] += va * vb
+                else:
+                    acc[k] = va * vb
+    else:
+        for ka, va in a.items():
+            for kb, vb in b_items:
+                k = ka + kb
+                if k in acc:
+                    acc[k] -= va * vb
+                else:
+                    acc[k] = -(va * vb)
+
+
+def _det_packed_int_poly(
+    dm: DomainMatrix,
+    progress_cb: Optional[ProgressCallback] = None,
+) -> Tuple[Dict[int, int], List[int], Any]:
+    """Fast packed-exponent integer-dict Gentleman-Johnson determinant over ``ZZ[...]``.
+
+    Packing all exponent tuples into a single Python ``int`` eliminates millions of tuple
+    allocations and gives a ~5x speedup on large multivariate polynomial systems such as PDE.
+
+    Returns ``(det_dict, radices, ring)``.
+    """
+    n = dm.shape[0]
+    ring = dm.domain.ring
+    k_vars = len(ring.symbols)
+
+    if n == 0:
+        return {0: 1}, [1] * k_vars, ring
+
+    row_max = [[0] * k_vars for _ in range(n)]
+    row_weights: List[Tuple[int, int, int]] = []
+    for r in range(n):
+        nnz = 0
+        terms = 0
+        for c in range(n):
+            el = dm[r, c].element
+            if el:
+                nnz += 1
+                terms += len(el)
+                for exps in el.keys():
+                    for i, e in enumerate(exps):
+                        if e > row_max[r][i]:
+                            row_max[r][i] = e
+        row_weights.append((nnz, terms, r))
+
+    radices = [sum(row_max[r][i] for r in range(n)) + 1 for i in range(k_vars)]
+    strides: List[int] = []
+    stride = 1
+    for rad in radices:
+        strides.append(stride)
+        stride *= rad
+
+    enc: List[List[Dict[int, int]]] = [[{} for _ in range(n)] for _ in range(n)]
+    for r in range(n):
+        for c in range(n):
+            el = dm[r, c].element
+            if el:
+                d: Dict[int, int] = {}
+                for exps, coeff in el.items():
+                    key = 0
+                    for e, st in zip(exps, strides):
+                        if e:
+                            key += e * st
+                    d[key] = int(coeff)
+                enc[r][c] = d
+
+    row_weights.sort(key=lambda t: (t[0], t[1]))
+    row_order = [t[2] for t in row_weights]
+    inversions = sum(
+        1 for i in range(n) for j in range(i + 1, n) if row_order[i] > row_order[j]
+    )
+
+    if progress_cb is not None:
+        row_desc = ", ".join(
+            f"row {r} ({sum(len(enc[r][c]) for c in range(n))} terms)"
+            for r in row_order
+        )
+        _emit_progress(progress_cb, f"Determinant row order (sparsest first): {row_desc}")
+
+    minors: Dict[Tuple[int, ...], Dict[int, int]] = {(): {0: 1}}
+    t_det_start = time.perf_counter()
+
+    for step_idx, r in enumerate(row_order, start=1):
+        t_step = time.perf_counter()
+        row = enc[r]
+
+        # Estimate total term-products for this row step
+        step_ops = 0
+        tasks: List[Tuple[Tuple[int, ...], int, int, Dict[int, int], Dict[int, int]]] = []
+        for cols, m_dict in minors.items():
+            for c in range(n):
+                e_dict = row[c]
+                if not e_dict or c in cols:
+                    continue
+                pos = sum(1 for x in cols if x > c)
+                new_cols = tuple(sorted(cols + (c,)))
+                sign = -1 if (pos % 2) else 1
+                step_ops += len(m_dict) * len(e_dict)
+                tasks.append((new_cols, c, sign, m_dict, e_dict))
+
+        # Rough empirical rate for packed-int pmul in Python 3.11 (~2.5M term-products/sec)
+        if progress_cb is not None and step_ops >= 1_000_000:
+            est_sec = step_ops / 2_500_000.0
+            _emit_progress(
+                progress_cb,
+                f"  Row {step_idx}/{n}: ~{step_ops / 1e6:.1f}M term-products across "
+                f"{len(tasks)} minor multiplications (est. ~{est_sec:.1f}s)...",
+            )
+
+        new_minors: Dict[Tuple[int, ...], Dict[int, int]] = {}
+        done_ops = 0
+        last_log = t_step
+        for t_i, (new_cols, _c, sign, m_dict, e_dict) in enumerate(tasks, start=1):
+            acc = new_minors.get(new_cols)
+            if acc is None:
+                acc = {}
+                new_minors[new_cols] = acc
+            _packed_pmul_add(acc, m_dict, e_dict, sign)
+            done_ops += len(m_dict) * len(e_dict)
+
+            now = time.perf_counter()
+            if (
+                progress_cb is not None
+                and step_ops >= 2_000_000
+                and t_i < len(tasks)
+                and (now - last_log) >= 2.0
+            ):
+                elapsed = now - t_step
+                eta = (elapsed * (step_ops - done_ops) / done_ops) if done_ops > 0 else 0.0
+                pct = 100.0 * done_ops / step_ops
+                _emit_progress(
+                    progress_cb,
+                    f"    Row {step_idx}/{n} progress: {t_i}/{len(tasks)} products "
+                    f"({pct:.0f}%), elapsed {elapsed:.1f}s, ETA ~{eta:.1f}s",
+                )
+                last_log = now
+
+        minors = {
+            k: {mk: mv for mk, mv in v.items() if mv}
+            for k, v in new_minors.items()
+        }
+        minors = {k: v for k, v in minors.items() if v}
+
+        if progress_cb is not None:
+            max_terms = max((len(v) for v in minors.values()), default=0)
+            _emit_progress(
+                progress_cb,
+                f"  Row {step_idx}/{n} done in {time.perf_counter() - t_step:.2f}s "
+                f"({len(minors)} active minors, max {max_terms:,} terms)",
+            )
+
+    det_dict = minors.get(tuple(range(n)), {})
+    if inversions % 2 and det_dict:
+        det_dict = {k: -v for k, v in det_dict.items()}
+
+    if progress_cb is not None:
+        _emit_progress(
+            progress_cb,
+            f"Determinant complete: {len(det_dict):,} terms in "
+            f"{time.perf_counter() - t_det_start:.2f}s",
+        )
+    return det_dict, radices, ring
+
+
+def _unpack_packed_poly(det_dict: Dict[int, int], radices: Sequence[int], ring: Any) -> Any:
+    """Convert a packed-integer polynomial dict back into a SymPy ``PolyElement``."""
+    if not det_dict:
+        return ring.zero
+    unpacked: Dict[Tuple[int, ...], Any] = {}
+    for key, coeff in det_dict.items():
+        if coeff == 0:
+            continue
+        rem = key
+        exps: List[int] = []
+        for rad in radices:
+            rem, e = divmod(rem, rad)
+            exps.append(e)
+        unpacked[tuple(exps)] = coeff
+    return ring.from_dict(unpacked)
+
+
+def _det_gentleman_johnson(
+    dm: DomainMatrix,
+    progress_cb: Optional[ProgressCallback] = None,
+) -> object:
     """Division-free Gentleman-Johnson minor-expansion determinant over a DomainMatrix.
 
     Ideal for multivariate polynomial rings of small-to-moderate dimension (n <= 12),
@@ -105,7 +500,6 @@ def _det_gentleman_johnson(dm: DomainMatrix) -> object:
         return (nnz, terms)
 
     row_order = sorted(range(n), key=_row_weight)
-    # Count inversions in row_order to preserve determinant sign
     inversions = 0
     for i in range(n):
         for j in range(i + 1, n):
@@ -113,7 +507,8 @@ def _det_gentleman_johnson(dm: DomainMatrix) -> object:
                 inversions += 1
 
     minors: Dict[Tuple[int, ...], object] = {(): one}
-    for r in row_order:
+    for step_idx, r in enumerate(row_order, start=1):
+        t_step = time.perf_counter()
         row = [dm[r, c].element for c in range(n)]
         new_minors: Dict[Tuple[int, ...], object] = {}
         for cols, val in minors.items():
@@ -131,6 +526,12 @@ def _det_gentleman_johnson(dm: DomainMatrix) -> object:
                 else:
                     new_minors[new_cols] = term
         minors = {k: v for k, v in new_minors.items() if v != zero}
+        if progress_cb is not None:
+            _emit_progress(
+                progress_cb,
+                f"  Row {step_idx}/{n} done in {time.perf_counter() - t_step:.2f}s "
+                f"({len(minors)} active minors)",
+            )
 
     det_val = minors.get(tuple(range(n)), zero)
     if inversions % 2 and det_val != zero:
@@ -138,7 +539,10 @@ def _det_gentleman_johnson(dm: DomainMatrix) -> object:
     return det_val
 
 
-def _domain_determinant(mat: sp.Matrix) -> Tuple[object, Optional[object]]:
+def _domain_determinant(
+    mat: sp.Matrix,
+    progress_cb: Optional[ProgressCallback] = None,
+) -> Tuple[object, Optional[object]]:
     """Compute determinant in a SymPy DomainMatrix, returning ``(det_elem, domain)``."""
     n = mat.rows
     if n == 0:
@@ -149,7 +553,11 @@ def _domain_determinant(mat: sp.Matrix) -> Tuple[object, Optional[object]]:
     try:
         dm = DomainMatrix.from_Matrix(mat)
         if dm.domain.is_Poly and n <= 12:
-            det_elem = _det_gentleman_johnson(dm)
+            if dm.domain.ring.domain == sp.ZZ:
+                det_dict, radices, ring = _det_packed_int_poly(dm, progress_cb=progress_cb)
+                det_elem = _unpack_packed_poly(det_dict, radices, ring)
+            else:
+                det_elem = _det_gentleman_johnson(dm, progress_cb=progress_cb)
         else:
             det_elem = dm.det()
         return det_elem, dm.domain
@@ -160,9 +568,9 @@ def _domain_determinant(mat: sp.Matrix) -> Tuple[object, Optional[object]]:
 def _fast_poly_determinant(mat: sp.Matrix) -> sp.Expr:
     """Compute exact determinant of a polynomial matrix using SymPy's DomainMatrix.
 
-    Uses polynomial-ring arithmetic (Gentleman-Johnson minor expansion for n <= 12,
-    Bareiss/DomainMatrix otherwise), which is dramatically faster than symbolic
-    ``Matrix.det()`` on multivariate polynomials.
+    Uses polynomial-ring arithmetic (packed-exponent Gentleman-Johnson minor expansion
+    for n <= 12, Bareiss/DomainMatrix otherwise), which is dramatically faster than
+    symbolic ``Matrix.det()`` on multivariate polynomials.
     """
     det_elem, domain = _domain_determinant(mat)
     if domain is None:
@@ -399,6 +807,7 @@ def dixon_matrix(
     variables: Sequence[Union[str, sp.Symbol]],
     row_order: str = "tdeg",
     col_order: str = "tdeg",
+    progress_cb: Optional[ProgressCallback] = None,
 ) -> Tuple[sp.Matrix, List[sp.Expr], List[sp.Expr]]:
     """Compute the Dixon matrix for ``pols`` eliminating ``variables``.
 
@@ -406,7 +815,7 @@ def dixon_matrix(
     """
     vars_list = _normalize_vars(variables)
     cm, new_vars = cancelation_div_matrix(pols, vars_list)
-    det_elem, domain = _domain_determinant(cm)
+    det_elem, domain = _domain_determinant(cm, progress_cb=progress_cb)
     if domain is not None and domain.is_Poly:
         return _poly_element_to_matrix(
             det_elem,
@@ -424,6 +833,314 @@ def dixon_matrix(
         row_order=row_order,
         col_order=col_order,
     )
+
+
+def dixon_matrix_sparse(
+    pols: Sequence[sp.Expr],
+    variables: Sequence[Union[str, sp.Symbol]],
+    row_order: str = "tdeg",
+    col_order: str = "tdeg",
+    factor_entries: bool = True,
+    factor_mode: Optional[str] = None,
+    power_op: str = "**",
+    progress_cb: Optional[ProgressCallback] = None,
+    auto_factor_threshold: int = 1000,
+) -> Tuple[Tuple[int, int], List[str], List[str], List[Dict[str, Any]]]:
+    """Fast direct pipeline computing the sparse Dixon matrix with formatted string entries.
+
+    Bypasses SymPy ``Expr`` tree construction and ``sp.factor`` overhead by operating
+    directly in the polynomial ring (packed-exponent determinant + direct ring
+    formatting + sign-normalized deduplicated ``PolyElement.factor_list()``).
+
+    ``factor_mode`` controls entry factoring:
+      - ``'auto'``: full algebraic factoring when ``nonzeros <= auto_factor_threshold``,
+        fast ``'content'`` (integer + monomial GCD) factoring otherwise.
+      - ``'full'``: full multivariate polynomial factorization for every entry.
+      - ``'content'``: fast integer GCD and monomial factor extraction only.
+      - ``'none'``: expanded polynomial strings without factoring.
+
+    Returns ``((n_rows, n_cols), row_header_strs, col_header_strs, entries)`` where each
+    entry is ``{"row": r, "col": c, "value": str}`` (0-based).
+    """
+    if factor_mode is None:
+        resolved_mode = "auto" if factor_entries else "none"
+    else:
+        resolved_mode = factor_mode.lower()
+        if resolved_mode not in ("auto", "full", "content", "none"):
+            raise ValueError(
+                f"factor_mode must be 'auto', 'full', 'content', or 'none', got {factor_mode!r}"
+            )
+
+    vars_list = _normalize_vars(variables)
+    n_pols = len(pols)
+
+    t0 = time.perf_counter()
+    _emit_progress(
+        progress_cb,
+        f"[2/5] Building {n_pols}x{n_pols} divided cancellation matrix...",
+    )
+    cm, new_vars = cancelation_div_matrix(pols, vars_list)
+    _emit_progress(
+        progress_cb,
+        f"      Divided cancellation matrix built in {time.perf_counter() - t0:.2f}s",
+    )
+
+    t_dm = time.perf_counter()
+    _emit_progress(progress_cb, "[3/5] Computing Dixon polynomial determinant...")
+    try:
+        dm = DomainMatrix.from_Matrix(cm)
+    except Exception:
+        dm = None
+
+    if dm is None or not dm.domain.is_Poly:
+        # Fallback to symbolic Matrix path for unusual non-polynomial domains
+        det_elem, domain = _domain_determinant(cm, progress_cb=progress_cb)
+        dix_pol = sp.expand(domain.to_sympy(det_elem) if domain is not None else det_elem)
+        mat, row_h, col_h = polynomial_to_matrix(
+            dix_pol, new_vars, vars_list, row_order=row_order, col_order=col_order
+        )
+        entries: List[Dict[str, Any]] = []
+        for r in range(mat.rows):
+            for c in range(mat.cols):
+                v = mat[r, c]
+                if v != 0:
+                    s = str(sp.factor(v) if factor_entries else v)
+                    if power_op != "**":
+                        s = s.replace("**", power_op)
+                    entries.append({"row": r, "col": c, "value": s})
+        r_strs = [str(h).replace("**", power_op) if power_op != "**" else str(h) for h in row_h]
+        c_strs = [str(h).replace("**", power_op) if power_op != "**" else str(h) for h in col_h]
+        return mat.shape, r_strs, c_strs, entries
+
+    _emit_progress(
+        progress_cb,
+        f"      Converted to polynomial ring {dm.domain} in {time.perf_counter() - t_dm:.2f}s",
+    )
+
+    ring = dm.domain.ring
+    base_dom = ring.domain
+    ring_syms = list(ring.symbols)
+    sym_to_idx = {sym: idx for idx, sym in enumerate(ring_syms)}
+
+    row_indices = [sym_to_idx.get(v) for v in new_vars]
+    col_indices = [sym_to_idx.get(v) for v in vars_list]
+    used_indices = {idx for idx in row_indices + col_indices if idx is not None}
+    param_indices = [idx for idx in range(len(ring_syms)) if idx not in used_indices]
+    param_syms = [ring_syms[idx] for idx in param_indices]
+    param_names = [s.name for s in param_syms]
+    param_ring = sp.polys.rings.ring(param_syms, base_dom)[0] if param_syms else None
+
+    use_packed = (base_dom == sp.ZZ) and (dm.shape[0] <= 12)
+    cell_dicts: Dict[Tuple[Tuple[int, ...], Tuple[int, ...]], Dict[Tuple[int, ...], Any]] = {}
+    cell_scalars: Dict[Tuple[Tuple[int, ...], Tuple[int, ...]], Any] = {}
+    row_exps_set = set()
+    col_exps_set = set()
+
+    if use_packed:
+        det_dict, radices, _ = _det_packed_int_poly(dm, progress_cb=progress_cb)
+        if not det_dict:
+            return (0, 0), [], [], []
+
+        t_unpack = time.perf_counter()
+        _emit_progress(
+            progress_cb,
+            f"[4/5] Unpacking {len(det_dict):,} terms into sparse Dixon matrix...",
+        )
+        for key, coeff in det_dict.items():
+            if coeff == 0:
+                continue
+            rem = key
+            full_exps: List[int] = []
+            for rad in radices:
+                rem, e = divmod(rem, rad)
+                full_exps.append(e)
+            r_exps = tuple(full_exps[i] if i is not None else 0 for i in row_indices)
+            c_exps = tuple(full_exps[i] if i is not None else 0 for i in col_indices)
+            row_exps_set.add(r_exps)
+            col_exps_set.add(c_exps)
+            ckey = (r_exps, c_exps)
+            if param_ring is not None:
+                p_exps = tuple(full_exps[i] for i in param_indices)
+                cd = cell_dicts.get(ckey)
+                if cd is None:
+                    cell_dicts[ckey] = {p_exps: coeff}
+                else:
+                    cd[p_exps] = cd.get(p_exps, 0) + coeff
+            else:
+                cell_scalars[ckey] = cell_scalars.get(ckey, 0) + coeff
+    else:
+        if dm.shape[0] <= 12:
+            det_elem = _det_gentleman_johnson(dm, progress_cb=progress_cb)
+        else:
+            det_elem = dm.det()
+        if det_elem == dm.domain.zero:
+            return (0, 0), [], [], []
+
+        t_unpack = time.perf_counter()
+        _emit_progress(
+            progress_cb,
+            f"[4/5] Unpacking {len(det_elem):,} terms into sparse Dixon matrix...",
+        )
+        for full_exps, coeff in det_elem.items():
+            if coeff == base_dom.zero:
+                continue
+            r_exps = tuple(full_exps[i] if i is not None else 0 for i in row_indices)
+            c_exps = tuple(full_exps[i] if i is not None else 0 for i in col_indices)
+            row_exps_set.add(r_exps)
+            col_exps_set.add(c_exps)
+            ckey = (r_exps, c_exps)
+            if param_ring is not None:
+                p_exps = tuple(full_exps[i] for i in param_indices)
+                cd = cell_dicts.get(ckey)
+                if cd is None:
+                    cell_dicts[ckey] = {p_exps: coeff}
+                else:
+                    cd[p_exps] = cd.get(p_exps, base_dom.zero) + coeff
+            else:
+                cell_scalars[ckey] = cell_scalars.get(ckey, base_dom.zero) + coeff
+
+    def _exps_to_mon(exps: Tuple[int, ...], syms: Sequence[sp.Symbol]) -> sp.Expr:
+        mon = sp.S.One
+        for sym, exp in zip(syms, exps):
+            if exp:
+                mon = mon * (sym ** exp)
+        return mon
+
+    row_mon_to_exps = {_exps_to_mon(e, new_vars): e for e in row_exps_set}
+    col_mon_to_exps = {_exps_to_mon(e, vars_list): e for e in col_exps_set}
+
+    row_headers = sort_monomials(row_mon_to_exps.keys(), new_vars, order=row_order)
+    col_headers = sort_monomials(col_mon_to_exps.keys(), vars_list, order=col_order)
+    row_exps_ordered = [row_mon_to_exps[m] for m in row_headers]
+    col_exps_ordered = [col_mon_to_exps[m] for m in col_headers]
+
+    n_rows = len(row_headers)
+    n_cols = len(col_headers)
+    n_nonzeros = len(cell_dicts) if param_ring is not None else len(cell_scalars)
+    density = (n_nonzeros * 100.0 / (n_rows * n_cols)) if (n_rows * n_cols) else 0.0
+    _emit_progress(
+        progress_cb,
+        f"      Unpacked {n_rows}x{n_cols} matrix ({n_nonzeros:,} nonzeros, {density:.2f}% dense) "
+        f"in {time.perf_counter() - t_unpack:.2f}s",
+    )
+
+    # Resolve effective factoring mode based on matrix size
+    effective_factor_mode = resolved_mode
+    if resolved_mode == "auto":
+        if n_nonzeros <= auto_factor_threshold:
+            effective_factor_mode = "full"
+        else:
+            effective_factor_mode = "content"
+            _emit_progress(
+                progress_cb,
+                f"      Auto factor mode: {n_nonzeros:,} nonzeros > {auto_factor_threshold:,}; "
+                f"using fast 'content' factoring (integer & monomial GCD). "
+                f"Pass --factor full for complete algebraic factoring.",
+            )
+
+    # Format (and optionally factor) nonzero entries directly in the parameter ring
+    t_fmt = time.perf_counter()
+    formatted_entries: List[Dict[str, Any]] = []
+    factor_cache: Dict[
+        Tuple[Tuple[Tuple[int, ...], int], ...], Tuple[Any, List[Tuple[Any, int]]]
+    ] = {}
+    cache_hits = 0
+    processed = 0
+    last_log = t_fmt
+
+    if effective_factor_mode == "full" and param_ring is not None and n_nonzeros >= 200:
+        _emit_progress(
+            progress_cb,
+            f"      Full factoring {n_nonzeros:,} polynomial entries in {param_ring.domain}{param_names} "
+            f"(use --factor content or --no-factor for faster output)...",
+        )
+
+    for r_i, r_e in enumerate(row_exps_ordered):
+        for c_i, c_e in enumerate(col_exps_ordered):
+            ckey = (r_e, c_e)
+            if param_ring is not None:
+                cd = cell_dicts.get(ckey)
+                if not cd:
+                    continue
+                if effective_factor_mode == "full":
+                    if base_dom == sp.ZZ:
+                        sign, norm_key = _canonical_cell_key(cd)
+                        cached = factor_cache.get(norm_key)
+                        if cached is not None:
+                            cache_hits += 1
+                            base_c, facs = cached
+                            val_str = _format_ring_factor_list(
+                                sign * base_c, facs, param_names, power_op=power_op
+                            )
+                        else:
+                            norm_dict = dict(norm_key)
+                            base_c, facs = param_ring.from_dict(norm_dict).factor_list()
+                            factor_cache[norm_key] = (base_c, facs)
+                            val_str = _format_ring_factor_list(
+                                sign * base_c, facs, param_names, power_op=power_op
+                            )
+                    else:
+                        base_c, facs = param_ring.from_dict(cd).factor_list()
+                        val_str = _format_ring_factor_list(
+                            base_c, facs, param_names, power_op=power_op
+                        )
+                elif effective_factor_mode == "content" and base_dom == sp.ZZ:
+                    val_str = _format_content_factored(cd, param_names, power_op=power_op)
+                else:
+                    val_str = _poly_dict_to_str(cd, param_names, power_op=power_op)
+                formatted_entries.append({"row": r_i, "col": c_i, "value": val_str})
+            else:
+                val = cell_scalars.get(ckey)
+                if val is None or val == 0:
+                    continue
+                neg, abs_str = _format_scalar(val)
+                if abs_str.startswith("(") and abs_str.endswith(")"):
+                    abs_str = abs_str[1:-1]
+                val_str = f"-{abs_str}" if neg else abs_str
+                formatted_entries.append({"row": r_i, "col": c_i, "value": val_str})
+
+            processed += 1
+            if (
+                progress_cb is not None
+                and effective_factor_mode == "full"
+                and n_nonzeros >= 200
+            ):
+                now = time.perf_counter()
+                if (now - last_log) >= 2.0 and processed < n_nonzeros:
+                    elapsed = now - t_fmt
+                    rate = processed / elapsed if elapsed > 0 else 0.0
+                    eta = (n_nonzeros - processed) / rate if rate > 0 else 0.0
+                    pct = 100.0 * processed / n_nonzeros
+                    _emit_progress(
+                        progress_cb,
+                        f"      Factoring progress: {processed:,}/{n_nonzeros:,} ({pct:.1f}%, "
+                        f"{cache_hits:,} cache hits) - elapsed {elapsed:.1f}s, ETA ~{eta:.1f}s",
+                    )
+                    last_log = now
+
+    if progress_cb is not None:
+        if effective_factor_mode == "full" and param_ring is not None:
+            _emit_progress(
+                progress_cb,
+                f"      Formatted & fully factored {n_nonzeros:,} entries "
+                f"({len(factor_cache):,} unique, {cache_hits:,} cache hits) "
+                f"in {time.perf_counter() - t_fmt:.2f}s",
+            )
+        elif effective_factor_mode == "content" and param_ring is not None:
+            _emit_progress(
+                progress_cb,
+                f"      Content-factored & formatted {n_nonzeros:,} entries "
+                f"in {time.perf_counter() - t_fmt:.2f}s",
+            )
+        else:
+            _emit_progress(
+                progress_cb,
+                f"      Formatted {n_nonzeros:,} entries in {time.perf_counter() - t_fmt:.2f}s",
+            )
+
+    r_strs = [str(h).replace("**", power_op) if power_op != "**" else str(h) for h in row_headers]
+    c_strs = [str(h).replace("**", power_op) if power_op != "**" else str(h) for h in col_headers]
+    return (n_rows, n_cols), r_strs, c_strs, formatted_entries
 
 
 def dixon_mults(

@@ -79,9 +79,11 @@ python problem2dixon_matrix.py [OPTIONS]
 | `-t`, `--time-limit SECONDS` | From YAML (`time_limit`) | Override timeout in seconds (`0` disables timeout) |
 | `--row-order ORDER` | `tdeg` | Monomial order for matrix rows: `tdeg`, `plex`, `grlex`, `grevlex`, `lex` |
 | `--col-order ORDER` | `tdeg` | Monomial order for matrix columns: `tdeg`, `plex`, `grlex`, `grevlex`, `lex` |
-| `--no-factor` | `False` | Skip factoring individual matrix entries |
+| `--factor {auto,full,content,none}` | `auto` | Entry factoring: `auto` (full when ≤1,000 nonzeros, fast content/monomial GCD for larger matrices), `full`, `content`, or `none` |
+| `--no-factor` | `False` | Alias for `--factor none` |
 | `--power-op {**,^}` | `**` | Exponentiation operator used in output expressions |
 | `--in-process` | `False` | Run in the current process without spawning a timeout worker |
+| `-q`, `--quiet` | `False` | Suppress step-by-step progress log messages on stderr |
 
 ---
 
@@ -194,8 +196,8 @@ python problem2dixon_matrix.py -i pol-systems/LSY89prb.yaml -o lsy89-output.yaml
 # Kissing Circles (6 equations in 5 variables, 4 parameters -> 52x47 Dixon matrix, ~0.10s)
 python problem2dixon_matrix.py -i pol-systems/KissingCircles.yaml -o kissing-output.yaml
 
-# PDE stability problem (3 degree-8 equations in 2 variables -> 122x122 Dixon matrix, ~50s)
-python problem2dixon_matrix.py -i pol-systems/PDE.yaml -o pde-output.yaml --time-limit 120 --no-factor
+# PDE stability problem (3 degree-8 equations in 2 variables -> 122x122 Dixon matrix, ~16s)
+python problem2dixon_matrix.py -i pol-systems/PDE.yaml -o pde-output.yaml --col-order plex --power-op "^"
 ```
 
 If a run exceeds `--time-limit`, the worker is cleanly terminated and the output YAML records:

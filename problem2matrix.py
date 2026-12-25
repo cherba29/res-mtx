@@ -190,6 +190,35 @@ def format_expr(
     return s
 
 
+def format_sparse_entries_data(
+    shape: Tuple[int, int],
+    name: str,
+    matrix_type: str,
+    row_headers: Sequence[str],
+    col_headers: Sequence[str],
+    entries: List[Dict[str, Any]],
+    total_time: float,
+) -> Dict[str, Any]:
+    """Assemble the YAML ``matrix`` dict from pre-formatted sparse entries."""
+    n_rows, n_cols = shape
+    total_cells = n_rows * n_cols
+    density = (len(entries) * 100.0 / total_cells) if total_cells > 0 else 0.0
+
+    return {
+        "name": name,
+        "type": matrix_type,
+        "shape": [n_rows, n_cols],
+        "row_headers": list(row_headers),
+        "col_headers": list(col_headers),
+        "total_time": round(float(total_time), 6),
+        "density": round(density, 3),
+        "nonzeros": len(entries),
+        "storage": "sparse",
+        "indexing": "0-based",
+        "entries": entries,
+    }
+
+
 def format_matrix_data(
     mat: sp.Matrix,
     name: str,
@@ -219,26 +248,19 @@ def format_matrix_data(
                     }
                 )
 
-    total_cells = mat.rows * mat.cols
-    density = (len(entries) * 100.0 / total_cells) if total_cells > 0 else 0.0
-
-    return {
-        "name": name,
-        "type": matrix_type,
-        "shape": [mat.rows, mat.cols],
-        "row_headers": [
+    return format_sparse_entries_data(
+        shape=(mat.rows, mat.cols),
+        name=name,
+        matrix_type=matrix_type,
+        row_headers=[
             format_expr(h, factor_entry=False, power_op=power_op) for h in row_headers
         ],
-        "col_headers": [
+        col_headers=[
             format_expr(h, factor_entry=False, power_op=power_op) for h in col_headers
         ],
-        "total_time": round(float(total_time), 6),
-        "density": round(density, 3),
-        "nonzeros": len(entries),
-        "storage": "sparse",
-        "indexing": "0-based",
-        "entries": entries,
-    }
+        entries=entries,
+        total_time=total_time,
+    )
 
 
 def build_dialytic_matrix_data(
@@ -343,19 +365,18 @@ def load_output_matrix(path: Union[str, Path]) -> Tuple[sp.Matrix, Dict[str, Any
     return sp.Matrix(n_rows, n_cols, lambda r, c: grid[r][c]), doc
 
 
-class _FlowListDumper(yaml.SafeDumper):
-    """YAML dumper that keeps short scalar lists readable while preserving key order."""
+_YAML_DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 
 
 def write_output_yaml(document: Dict[str, Any], path: Union[str, Path]) -> None:
-    """Write a result dictionary cleanly to a YAML file."""
+    """Write a result dictionary cleanly to a YAML file (using C-accelerated dumper if available)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as fh:
         yaml.dump(
             document,
             fh,
-            Dumper=_FlowListDumper,
+            Dumper=_YAML_DUMPER,
             sort_keys=False,
             default_flow_style=False,
             allow_unicode=True,
