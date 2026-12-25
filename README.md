@@ -205,7 +205,42 @@ error_message: 'out of time: Dixon matrix computation exceeded time limit of ...
 status: ERROR
 ```
 
-### Example 4: Using the Python API Directly
+### Example 4: Converting Matrix YAML to `slp-poly` Format (`mtx2slp.py`)
+
+`mtx2slp.py` converts an output YAML file from `problem2dixon_matrix.py` into a Straight-Line Program (`.slp`) ready to interpolate with [`slp-poly`](https://github.com/cherba29/slp-poly):
+
+```bash
+# 1. Compute Dixon matrix YAML
+python problem2dixon_matrix.py -i input.yaml -o output.yaml
+
+# 2. Convert matrix YAML -> SLP (defaults: output.yaml -> output.slp)
+python mtx2slp.py -i output.yaml -o output.slp
+
+# Optional: hoist shared subexpressions with SymPy CSE for faster SLP evaluation
+python mtx2slp.py -i output.yaml -o output-cse.slp --cse
+
+# For rectangular matrices (e.g. KSY94-exp 2x3 or KissingCircles 52x47),
+# automatically extract a maximal-rank square minor for det(...):
+python problem2dixon_matrix.py -i pol-systems/KSY94-exp.yaml -o ksy94-output.yaml
+python mtx2slp.py -i ksy94-output.yaml -o ksy94.slp --max-minor
+
+# 3. Interpolate the determinant with slp-poly
+/path/to/slp-poly --interpolate output.slp --field GOLDILOCKS64 --output-file interpolated.yaml -w
+```
+
+| `mtx2slp.py` Option | Default | Description |
+| --- | --- | --- |
+| `-i`, `--input PATH` | `output.yaml` | Matrix YAML produced by `problem2dixon_matrix.py` |
+| `-o`, `--output PATH` | `<input>.slp` | Output `.slp` file path (`-` writes to stdout) |
+| `--matrix-name NAME` | `mtx` | Sparse matrix identifier in SLP (auto-disambiguated if colliding) |
+| `--result-name NAME` | `result` | Determinant assignment identifier |
+| `--rows INDICES` | All rows | Comma-separated 0-based row indices for a submatrix |
+| `--cols INDICES` | All cols | Comma-separated 0-based column indices for a submatrix |
+| `--max-minor` | `False` | Extract a maximal-rank square submatrix (for rectangular/rank-deficient matrices) |
+| `--cse` | `False` | Apply SymPy common subexpression elimination across matrix entries |
+| `--no-comments` | `False` | Omit `#` header comments |
+
+### Example 5: Using the Python API Directly
 
 You can import the library directly in Python scripts or interactive notebooks:
 
@@ -290,8 +325,10 @@ polynomials:
 | `lib/dialytic.py` | `lib/dialytic.mpl` | `construct_dialytic_matrix`, `size_dialytic_matrix`, `sort_monomials` |
 | `problem2matrix.py` | `Problem2Matrix.mpl` | YAML loading/writing, problem info & projective bounds, sparse matrix formatting, `build_dialytic_matrix_data`, `load_output_matrix` |
 | `problem2dixon_matrix.py` | `Problem2DixonMatrix.mpl` | CLI entry point with cross-platform timeout support |
+| `mtx2slp.py` | — | Converts output matrix YAML into `.slp` format for `slp-poly` (with optional `--cse` and `--max-minor`) |
 | `input.yaml` | `input.mpl` | Default polynomial system (Equilibrium of a Lorentz system) |
 | `output.yaml` | `output.mpl` | Default output Dixon matrix |
+| `output.slp` | — | Default SLP output for `slp-poly` |
 | `pol-systems/*.yaml` | `pol-systems/*.mpl` | Sample systems (`EquLorentz`, `KSY94-exp`, `LSY89prb`, `KissingCircles`, `PDE`) |
 | `tests/test_res_mtx.py` | — | Pytest suite verifying algebra, Maple parity, YAML I/O, CLI, and timeouts |
 
