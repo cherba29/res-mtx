@@ -1,0 +1,34 @@
+# Cyclic Quadrilateral based on Lengths (port of pol-systems/CyclicQuadrilateral.mpl)
+
+name: Condition for Cyclic Quadrilateral based on Lengths
+nickname: CyclicQuadrilateralLengths
+description: Condition for Cyclic Quadrilateral based on Lengths
+time_limit: 120.0
+variables:
+- r
+- xa
+- ya
+- xb
+- yb
+- xc
+- yc
+- xd
+- yd
+parameters:
+- ab
+- ac
+- ad
+- bc
+- bd
+- cd
+polynomials:
+- (xa - xb)^2 + (ya - yb)^2 - ab^2
+- (xa - xc)^2 + (ya - yc)^2 - ac^2
+- (xa - xd)^2 + (ya - yd)^2 - ad^2
+- (xb - xc)^2 + (yb - yc)^2 - bc^2
+- (xb - xd)^2 + (yb - yd)^2 - bd^2
+- (xc - xd)^2 + (yc - yd)^2 - cd^2
+- xa^2 + ya^2 - r^2
+- xb^2 + yb^2 - r^2
+- xc^2 + yc^2 - r^2
+- xd^2 + yd^2 - r^2

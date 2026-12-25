@@ -1,0 +1,20 @@
+# Knapsack Problem n=3 (port of pol-systems/Algebra.mpl: KnapsackProblem(3))
+
+name: Knapsack Problem n=3
+nickname: Knapsack3
+description: Knapsack Problem, n=3
+time_limit: 120.0
+variables:
+- x1
+- x2
+- x3
+parameters:
+- S
+- s1
+- s2
+- s3
+polynomials:
+- x1*(x1 - s1)
+- x2*(x2 - s2)
+- x3*(x3 - s3)
+- S - x1 - x2 - x3

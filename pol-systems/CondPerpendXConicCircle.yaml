@@ -1,0 +1,23 @@
+# Perpendicular intersection of conic and circle (port of pol-systems/CondPerpendXConicCircle.mpl)
+
+name: CondPerpendXConicCircle
+nickname: CondPerpendXConicCircle
+description: Conditions for perpendicular intersection of conic and a circle
+time_limit: 120.0
+variables:
+- x
+- y
+parameters:
+- a
+- b
+- c
+- d
+- e
+- f
+- d1
+- e1
+- f1
+polynomials:
+- a*x^2 + b*x*y + c*y^2 + d*x + e*y + f
+- x^2 + y^2 + d1*x + e1*y + f1
+- (d1 + 2*x)*(2*a*x + b*y + d) + (e1 + 2*y)*(b*x + 2*c*y + e)

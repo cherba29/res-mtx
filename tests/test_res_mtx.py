@@ -29,7 +29,9 @@ from mtx2slp import (
     select_max_rank_minor,
     validate_slp_identifier,
 )
+from problem2dixon_matrix import format_summary_table
 from problem2dixon_matrix import main as cli_main
+from problem2dixon_matrix import run_directory_to_dixon_matrices
 from problem2dixon_matrix import run_problem_to_dixon_matrix
 from problem2matrix import (
     build_dialytic_matrix_data,
@@ -632,4 +634,39 @@ def test_mtx2slp_poly_cse_mode_and_progress(tmp_path: Path) -> None:
     )
     assert rc == 0
     assert out_slp.exists()
+
+
+def test_directory_batch_mode_and_summary_table(tmp_path: Path) -> None:
+    """Processing a folder creates <stem>-dixon-matrix.yaml files and formats a summary table."""
+    in_dir = tmp_path / "inputs"
+    out_dir = tmp_path / "dixon-matrices"
+    in_dir.mkdir()
+
+    for name in ("EquLorentz.yaml", "KSY94-exp.yaml", "HeronsFormula.yaml"):
+        src = REPO_ROOT / "pol-systems" / name
+        (in_dir / name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    rc = cli_main(["-i", str(in_dir), "-o", str(out_dir), "--in-process", "-q"])
+    assert rc == 0
+
+    for stem in ("EquLorentz", "KSY94-exp", "HeronsFormula"):
+        expected_out = out_dir / f"{stem}-dixon-matrix.yaml"
+        assert expected_out.exists(), f"Missing batch output {expected_out}"
+        mat, doc = load_output_matrix(expected_out)
+        assert doc["status"] == "SUCCESS"
+        assert mat.rows > 0 and mat.cols > 0
+
+    results, wall = run_directory_to_dixon_matrices(
+        input_dir=in_dir,
+        output_dir=out_dir,
+        enforce_timeout=False,
+        quiet=True,
+    )
+    assert len(results) == 3
+    table = format_summary_table(results, wall)
+    assert "Batch Summary" in table
+    assert "EquLorentz" in table
+    assert "KSY94-exp" in table
+    assert "HeronsFormula" in table
+    assert "3 SUCCESS, 0 TIMEOUT, 0 ERROR" in table
 

@@ -74,9 +74,10 @@ python problem2dixon_matrix.py [OPTIONS]
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `-i`, `--input PATH` | `input.yaml` | Input YAML file defining the polynomial system |
-| `-o`, `--output PATH` | `output.yaml` | Output YAML file path |
-| `-t`, `--time-limit SECONDS` | From YAML (`time_limit`) | Override timeout in seconds (`0` disables timeout) |
+| `-i`, `--input PATH` | `input.yaml` | Input YAML file **or** directory of YAML files |
+| `-o`, `--output PATH` | `output.yaml` / `dixon-matrices` | Output YAML file (single-file mode) **or** output directory (folder mode) |
+| `--suffix STR` | `-dixon-matrix` | Suffix attached before `.yaml` in folder mode (e.g. `example-dixon-matrix.yaml`) |
+| `-t`, `--time-limit SECONDS` | From YAML (`time_limit`) | Override timeout in seconds per system (`0` disables timeout) |
 | `--row-order ORDER` | `tdeg` | Monomial order for matrix rows: `tdeg`, `plex`, `grlex`, `grevlex`, `lex` |
 | `--col-order ORDER` | `tdeg` | Monomial order for matrix columns: `tdeg`, `plex`, `grlex`, `grevlex`, `lex` |
 | `--factor {auto,full,content,none}` | `auto` | Entry factoring: `auto` (full when ≤1,000 nonzeros, fast content/monomial GCD for larger matrices), `full`, `content`, or `none` |
@@ -185,9 +186,15 @@ Console output:
 SUCCESS: Computed 2x3 Dixon matrix (density 100.000%, 0.026s) -> ksy94-output.yaml
 ```
 
-### Example 3: Running Larger Included Systems & Time Limits
+### Example 3: Batch Processing a Folder of Polynomial Systems
 
-Several benchmark polynomial systems are included in `pol-systems/`:
+Pass a directory to `-i` to process all `.yaml` systems inside it, saving each `<name>.yaml` to `<output_dir>/<name>-dixon-matrix.yaml` and printing a summary table with sizes, projective bounds, matrix dimensions, densities, timings, and statuses:
+
+```bash
+python problem2dixon_matrix.py -i pol-systems -o dixon-matrices --time-limit 30
+```
+
+You can also run individual larger benchmark systems in `pol-systems/`:
 
 ```bash
 # LSY89 (3 equations in 2 variables, 8 parameters -> 12x12 Dixon matrix, ~0.03s)

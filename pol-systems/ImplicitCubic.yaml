@@ -1,0 +1,17 @@
+# Cubic surface implicitization (port of pol-systems/ImplicitCubic.mpl)
+
+name: ImplicitCubic
+nickname: ImplicitCubic
+description: Cubic surface implicitization
+time_limit: 120.0
+variables:
+- s
+- t
+parameters:
+- x
+- y
+- z
+polynomials:
+- t^3 - 3*s*t - s^3 - s + x
+- t*s^2 - 3*t + 1 - y
+- 2*t^3 - 5*s*t + t - s^3 - z

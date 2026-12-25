@@ -1,0 +1,17 @@
+# CyclicRoots n=4 (port of pol-systems/Algebra.mpl: CyclicRoots(4))
+
+name: CyclicRoots n = 4
+nickname: CyclicRoots4
+description: CyclicRoots Problem, n = 4
+time_limit: 120.0
+variables:
+- x1
+- x2
+- x3
+parameters:
+- x4
+polynomials:
+- x1 + x2 + x3 + x4
+- x1*x2 + x2*x3 + x3*x4 + x4*x1
+- x1*x2*x3 + x2*x3*x4 + x3*x4*x1 + x4*x1*x2
+- x1*x2*x3*x4 - 1

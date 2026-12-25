@@ -1,0 +1,21 @@
+# Camera Motion from point matches (port of pol-systems/CameraMotion.mpl)
+
+name: Camera Motion from point matches
+nickname: CameraMotion
+description: Camera Motion from point matches (random 1..99 coefficients, seed=42)
+time_limit: 120.0
+variables:
+- q1
+- q2
+- q3
+- d2
+- d3
+parameters:
+- d1
+polynomials:
+- 7122*d1*q1 + 4377*d1*q2 + 3004*d1*q3 + 4377*d2*q1 - 7378*d2*q2 + 624*d2*q3 + 3004*d3*q1 + 624*d3*q2 - 8202*d3*q3 - 336*q1 + 2244*q2 - 1527*q3 + 8458
+- -10185*d1*q1 + 2775*d1*q2 + 4085*d1*q3 + 2775*d2*q1 - 7865*d2*q2 + 9975*d2*q3 + 4085*d3*q1 + 9975*d3*q2 + 7053*d3*q3 + 6555*q1 + 1425*q2 - 2271*q3 + 10997
+- 3486*d1*q1 + 1010*d1*q2 + 4460*d1*q3 + 1010*d2*q1 - 4094*d2*q2 + 428*d2*q3 + 4460*d3*q1 + 428*d3*q2 - 3606*d3*q3 + 332*q1 - 3900*q2 + 310*q3 + 4214
+- -1524*d1*q1 + 2756*d1*q2 + 1998*d1*q3 + 2756*d2*q1 + 1284*d2*q2 + 2452*d2*q3 + 1998*d3*q1 + 2452*d3*q2 - 2844*d3*q3 + 2228*q1 - 1902*q2 + 884*q3 + 3084
+- -2732*d1*q1 + 8664*d1*q2 + 12768*d1*q3 + 8664*d2*q1 - 10148*d2*q2 + 10100*d2*q3 + 12768*d3*q1 + 10100*d3*q2 - 1948*d3*q3 + 6460*q1 - 2688*q2 - 4296*q3 + 14828
+- -d1*q1 - d2*q2 - d3*q3 + 1

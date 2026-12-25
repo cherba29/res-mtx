@@ -1,0 +1,23 @@
+# Maximum Volume Tetrahedron (port of pol-systems/TetrahedronPrb.mpl)
+
+name: Max volume Tetrahedron
+nickname: TetrahedronVol
+description: Maximum Volume Tetrahedron given face areas
+time_limit: 120.0
+variables:
+- x
+- y
+- z
+- w
+parameters:
+- a
+- b
+- c
+- d
+- T
+polynomials:
+- y*z + z*w + w*y - a
+- z*x + x*w + w*z - b
+- w*x + x*y + y*w - c
+- x*y + y*z + z*x - d
+- 2*(x*y*z + y*z*w + z*w*x + w*x*y) - 9*T

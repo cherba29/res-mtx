@@ -1,0 +1,18 @@
+# Rose curve implicitization (port of pol-systems/Rose.mpl)
+
+name: Rose Curve
+nickname: Rose
+description: Implicitization of the 4-petal rose curve
+time_limit: 120.0
+variables:
+- R
+- C
+- S
+parameters:
+- x
+- y
+polynomials:
+- R - 2*S*C
+- x^2 + y^2 - R^2
+- y - R*S
+- C^2 + S^2 - 1

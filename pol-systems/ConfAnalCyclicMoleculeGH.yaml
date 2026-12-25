@@ -1,0 +1,30 @@
+# Conformal Analysis of Cyclic Molecules generic hidden (port of pol-systems/ConfAnalCyclicMolecule.mpl)
+
+name: Conformal Analysis of Cyclic Molecules
+nickname: ConfAnalCyclicMoleculeGH
+description: Conformal Analysis of Cyclic Molecules generic hidden
+time_limit: 120.0
+variables:
+- t1
+- t2
+parameters:
+- t3
+- B11
+- B12
+- B13
+- B14
+- B15
+- B21
+- B22
+- B23
+- B24
+- B25
+- B31
+- B32
+- B33
+- B34
+- B35
+polynomials:
+- B11 + B12*t2^2 + B13*t3^2 + B14*t2^2*t3^2 + B15*t2*t3
+- B21 + B22*t3^2 + B23*t1^2 + B24*t3^2*t1^2 + B25*t3*t1
+- B31 + B32*t1^2 + B33*t2^2 + B34*t1^2*t2^2 + B35*t1*t2

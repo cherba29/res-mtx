@@ -1,0 +1,26 @@
+# Emiris 1994 Thesis example (port of pol-systems/Emiris94Prb.mpl)
+
+name: Emiris94exp
+nickname: Emiris94exp
+description: A generic example problem which appeared in Emiris Thesis 1994
+time_limit: 120.0
+variables:
+- x
+- y
+parameters:
+- a21
+- a10
+- a11
+- a00
+- b22
+- b21
+- b10
+- b01
+- c11
+- c10
+- c01
+- c00
+polynomials:
+- a21*x^2*y + a11*x*y + a10*x + a00
+- b22*x^2*y^2 + b21*x^2*y + b10*x + b01*y
+- c11*x*y + c10*x + c01*y + c00

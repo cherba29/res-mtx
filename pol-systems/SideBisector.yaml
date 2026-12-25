@@ -1,0 +1,18 @@
+# Side Bisector Relation (port of pol-systems/SideBisector.mpl)
+
+name: Side Bisector
+nickname: SideBisector
+description: Side Bisector problem from Saxena's thesis
+time_limit: 120.0
+variables:
+- b
+- c
+parameters:
+- ai
+- ae
+- be
+- a
+polynomials:
+- ai^2*(b + c)^2 - c*b*(c + b - a)*(c + b + a)
+- ae^2*(c - b)^2 - c*b*(a + b - c)*(c - b + a)
+- be^2*(c - a)^2 - a*c*(a + b - c)*(c + b - a)

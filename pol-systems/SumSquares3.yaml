@@ -1,0 +1,20 @@
+# Sum of Squares n=3 (port of pol-systems/Algebra.mpl: SumOfSquares(3))
+
+name: Sum Squares n=3
+nickname: SumSquares3
+description: Sum of Squares, n=3
+time_limit: 120.0
+variables:
+- x1
+- x2
+- x3
+parameters:
+- y
+- s1
+- s2
+- s3
+polynomials:
+- x1^2 - s1
+- x2^2 - s2
+- x3^2 - s3
+- y - x1 - x2 - x3

@@ -1,0 +1,16 @@
+# Celestial 3-body problem final (port of pol-systems/Celestial-kotsireas.mpl)
+
+name: Celestial3-final
+nickname: Celestial3-final
+description: Celestial 3-body problem by Kotsireas
+time_limit: 120.0
+variables:
+- s
+- p
+parameters:
+- f
+- m
+polynomials:
+- 1 + f^2 + s^4 - 4*p*s^2 - 2*s^2 + 4*p
+- f^3*s^5 + 4*f^3*s*p^2 - 5*f^3*s^3*p + s^3*m*f^3 + 3*f^3*p*s - s^2*f^3 - 3*s*m*f^3*p + 2*p^3 - 2*p^3*m*f^3
+- -s^4*f^3 + 3*s^2*p*f^3 + s^2*m*f^3 + f^3*s^2 + 2*p^3*s - p*f^3 - f^3*m*p

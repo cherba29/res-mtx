@@ -1,0 +1,24 @@
+# Cyclic Quadrilateral based on Points (port of pol-systems/CyclicQuadrilateral.mpl)
+
+name: Condition for Cyclic Quadrilateral based on Points
+nickname: CyclicQuadrilateralPoints
+description: Condition for Cyclic Quadrilateral based on Points
+time_limit: 120.0
+variables:
+- xo
+- yo
+- r
+parameters:
+- xa
+- ya
+- xb
+- yb
+- xc
+- yc
+- xd
+- yd
+polynomials:
+- (xa - xo)^2 + (ya - yo)^2 - r^2
+- (xb - xo)^2 + (yb - yo)^2 - r^2
+- (xc - xo)^2 + (yc - yo)^2 - r^2
+- (xd - xo)^2 + (yd - yo)^2 - r^2

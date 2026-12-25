@@ -1,0 +1,27 @@
+# Distance of intersection of two conics from origin (port of pol-systems/DistXConicO.mpl)
+
+name: Distance of intersection of two conics from the origin
+nickname: DistXConicO
+description: Distance of intersection of two conics from the origin
+time_limit: 120.0
+variables:
+- x
+- y
+parameters:
+- a1
+- a2
+- b1
+- b2
+- c1
+- c2
+- d1
+- d2
+- e1
+- e2
+- f1
+- f2
+- T
+polynomials:
+- a1*x^2 + b1*x*y + c1*y^2 + d1*x + e1*y + f1
+- a2*x^2 + b2*x*y + c2*y^2 + d2*x + e2*y + f2
+- x^2 + y^2 - T

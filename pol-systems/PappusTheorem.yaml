@@ -1,0 +1,31 @@
+# Pappus Theorem (port of pol-systems/PappusTheorem.mpl)
+
+name: Pappus Theorem
+nickname: PappusTheorem
+description: Pappus's Hexagon Theorem collinearity system
+time_limit: 120.0
+variables:
+- a_x
+- a_y
+- b_x
+- b_y
+- c_x
+- c_y
+parameters:
+- p_x
+- p_y
+- q_x
+- q_y
+- r_x
+- r_y
+- t_x
+- u_x
+- u_y
+polynomials:
+- -a_x*p_y + a_y*p_x - a_y*t_x + p_y*t_x
+- b_x*p_y - b_y*p_x
+- -a_x*q_y + a_x*u_y + a_y*q_x - a_y*u_x - q_x*u_y + q_y*u_x
+- c_x*q_y - c_y*q_x
+- c_x*r_y - c_y*r_x + c_y*t_x - r_y*t_x
+- -b_x*r_y + b_x*u_y + b_y*r_x - b_y*u_x - r_x*u_y + r_y*u_x
+- a_x*b_y - a_x*c_y - a_y*b_x + a_y*c_x + b_x*c_y - b_y*c_x

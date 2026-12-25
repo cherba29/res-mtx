@@ -1,0 +1,23 @@
+# Stewart's Theorem (port of pol-systems/StewartTheorem.mpl)
+
+name: Stewart Theorem
+nickname: StewartTheorem
+description: Stewart's Theorem distance relations for a cevian in a triangle
+time_limit: 120.0
+variables:
+- a_x
+- b_y
+- c_x
+- d_x
+parameters:
+- c
+- a
+- d
+- m
+- n
+polynomials:
+- c^2 - a_x^2 - b_y^2
+- a^2 - c_x^2 - b_y^2
+- d^2 - d_x^2 - b_y^2
+- m^2 - (a_x - d_x)^2
+- n^2 - (d_x - c_x)^2
