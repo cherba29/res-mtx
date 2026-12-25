@@ -1,0 +1,20 @@
+# Problem used as an example in KSY94 article (port of pol-systems/KSY94-exp.mpl)
+
+name: KSY94exp
+nickname: KSY94exp
+description: Problem used as an example in KSY94 article
+time_limit: 120.0
+
+variables:
+  - x
+  - y
+
+parameters:
+  - a
+  - b
+  - c
+
+polynomials:
+  - a*x^2 + b*x*y + (b + c - a)*x + a*y + 3*(c - 1)
+  - 2*a^2*x^2 + 2*a*b*x*y + a*b*y + b^3
+  - 4*(a - b)*x + c*(a - b)*y + 4*a*b

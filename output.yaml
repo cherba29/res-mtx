@@ -1,0 +1,138 @@
+program:
+  name: Problem2DixonMatrix
+  description: Creates Dixon Matrix given a polynomial system
+  version: '0.100'
+  run_by: Python 3.11.5 / SymPy 1.14.0
+  run_on: Windows 10 (AMD64)
+  run_date: '2026-12-25 14:00:43'
+  time_limit: 120.0
+problem:
+  name: Equilibrium of a Lorentz system
+  nickname: EquLorentz
+  description: Equilibrium of a Lorentz system
+  variables:
+  - x
+  - y
+  - z
+  parameters:
+  - a
+  - t
+  num_polynomials: 4
+  num_variables: 3
+  polynomials:
+  - expression: y*(z - t) - x - a
+    total_degree: 2
+  - expression: z*(t - x) - y + a
+    total_degree: 2
+  - expression: t*(x - y) - z + a
+    total_degree: 1
+  - expression: x*(y - z) - t + a
+    total_degree: 2
+  projective_bounds:
+    per_polynomial:
+    - 4
+    - 4
+    - 8
+    - 4
+    total: 20
+variables:
+- a
+- t
+matrix:
+  name: Elimination
+  type: Dixon
+  shape:
+  - 5
+  - 5
+  row_headers:
+  - x_**2
+  - x_*y_
+  - x_
+  - y_
+  - '1'
+  col_headers:
+  - y*z
+  - z**2
+  - y
+  - z
+  - '1'
+  total_time: 0.021757
+  density: 96.0
+  nonzeros: 24
+  storage: sparse
+  indexing: 0-based
+  entries:
+  - row: 0
+    col: 0
+    value: t
+  - row: 0
+    col: 2
+    value: -t*(t + 1)
+  - row: 0
+    col: 3
+    value: '-1'
+  - row: 0
+    col: 4
+    value: -a*(t - 1)
+  - row: 1
+    col: 0
+    value: -t
+  - row: 1
+    col: 1
+    value: '-1'
+  - row: 1
+    col: 2
+    value: -t
+  - row: 1
+    col: 3
+    value: a + t**2
+  - row: 1
+    col: 4
+    value: a*t
+  - row: 2
+    col: 0
+    value: a - t**2
+  - row: 2
+    col: 1
+    value: t**2
+  - row: 2
+    col: 2
+    value: -2*a*t + t**3 + t**2 + 1
+  - row: 2
+    col: 3
+    value: -a - t**3 - 1
+  - row: 2
+    col: 4
+    value: -t*(-a*t + 2*a + t**2 + t)
+  - row: 3
+    col: 0
+    value: t**2 + 1
+  - row: 3
+    col: 1
+    value: -t**2 - 1
+  - row: 3
+    col: 2
+    value: a*(t - 1)
+  - row: 3
+    col: 3
+    value: a - t**2
+  - row: 3
+    col: 4
+    value: -t*(-a + t)
+  - row: 4
+    col: 0
+    value: -a*(t + 1)
+  - row: 4
+    col: 1
+    value: t*(a + 1)
+  - row: 4
+    col: 2
+    value: a*(2*t**2 + t + 1)
+  - row: 4
+    col: 3
+    value: -a*t**2 - a - t**3 - t**2
+  - row: 4
+    col: 4
+    value: (-a + t)*(t**3 + t**2 + 1)
+interpolate: Det(Elimination)
+status: SUCCESS

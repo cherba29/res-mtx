@@ -1,0 +1,79 @@
+program:
+  name: Problem2DixonMatrix
+  description: Creates Dixon Matrix given a polynomial system
+  version: '0.100'
+  run_by: Python 3.11.5 / SymPy 1.14.0
+  run_on: Windows 10 (AMD64)
+  run_date: '2026-12-25 14:16:32'
+  time_limit: 120.0
+problem:
+  name: KSY94exp
+  nickname: KSY94exp
+  description: Problem used as an example in KSY94 article
+  variables:
+  - x
+  - y
+  parameters:
+  - a
+  - b
+  - c
+  num_polynomials: 3
+  num_variables: 2
+  polynomials:
+  - expression: a*x^2 + b*x*y + (b + c - a)*x + a*y + 3*(c - 1)
+    total_degree: 2
+  - expression: 2*a^2*x^2 + 2*a*b*x*y + a*b*y + b^3
+    total_degree: 2
+  - expression: 4*(a - b)*x + c*(a - b)*y + 4*a*b
+    total_degree: 1
+  projective_bounds:
+    per_polynomial:
+    - 2
+    - 2
+    - 4
+    total: 8
+variables:
+- a
+- b
+- c
+matrix:
+  name: Elimination
+  type: Dixon
+  shape:
+  - 2
+  - 3
+  row_headers:
+  - x_
+  - '1'
+  col_headers:
+  - x
+  - y
+  - '1'
+  total_time: 0.025058
+  density: 100.0
+  nonzeros: 6
+  storage: sparse
+  indexing: 0-based
+  entries:
+  - row: 0
+    col: 0
+    value: -2*a**2*(a - b)*(a*c + 4*a - b*c - 2*b - c**2)
+  - row: 0
+    col: 1
+    value: -2*a*b*(a - b)*(a*c + 4*a - b*c - 2*b - c**2)
+  - row: 0
+    col: 2
+    value: -8*a**4*b - 4*a**3*b**2 + 6*a**3*c**2 - 6*a**3*c - a**2*b**3*c + 8*a**2*b**3 + 8*a**2*b**2*c - 6*a**2*b*c**2 -
+      18*a**2*b*c + 24*a**2*b + a*b**4*c + 4*a*b**4 + 24*a*b**2*c - 24*a*b**2 - 4*b**5
+  - row: 1
+    col: 0
+    value: -a*(8*a**3*b - 4*a**2*b**2 - 6*a**2*c**2 + 6*a**2*c + a*b**3*c + 6*a*b*c**2 - 6*a*b*c - b**4*c)
+  - row: 1
+    col: 1
+    value: -b*(8*a**3*b - 4*a**2*b**2 - 6*a**2*c**2 + 6*a**2*c + a*b**3*c + 6*a*b*c**2 - 6*a*b*c - b**4*c)
+  - row: 1
+    col: 2
+    value: -b*(4*a**3*b - a**2*b**2*c - 8*a**2*b**2 - 4*a**2*b*c + 12*a**2*c - 12*a**2 + 2*a*b**3*c + 4*a*b**3 + a*b**2*c**2
+      - 12*a*b*c + 12*a*b - b**4*c - b**3*c**2)
+interpolate: Det(Elimination)
+status: SUCCESS

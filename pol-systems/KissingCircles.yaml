@@ -1,0 +1,28 @@
+# Kissing Circles Problem (port of pol-systems/KissingCircles.mpl)
+# Circles A=[a_x, 0], B=[0, b_y], C=[c_x, 0], S=[s_x, s_y] with radii ra, rb, rc, rs
+
+name: Kissing Circles Problem
+nickname: KissingCirclesProblem
+description: Kissing Circles Problem
+time_limit: 120.0
+
+variables:
+  - a_x
+  - b_y
+  - c_x
+  - s_x
+  - s_y
+
+parameters:
+  - ra
+  - rb
+  - rc
+  - rs
+
+polynomials:
+  - a_x^2 + b_y^2 - (ra + rb)^2
+  - (a_x - c_x)^2 - (ra + rc)^2
+  - (a_x - s_x)^2 + s_y^2 - (ra + rs)^2
+  - c_x^2 + b_y^2 - (rb + rc)^2
+  - s_x^2 + (b_y - s_y)^2 - (rb + rs)^2
+  - (c_x - s_x)^2 + s_y^2 - (rc + rs)^2

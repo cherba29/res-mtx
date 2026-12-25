@@ -1,10 +1,306 @@
 # ResMtx
 
-Resultant matrix project.
+Resultant matrix computation project.
 
 See https://en.wikipedia.org/wiki/Resultant
 
-Given a polynomial system various resultant matrices are computed.
-Then their determinant can be interpolated using tools like https://github.com/cherba29/slp-poly.
+Given a polynomial system of $n + 1$ equations in $n$ variables and $k$ parameters, this project computes resultant matrices (Dixon / Multivariate Bezoutian and Dialytic / Sylvester-type) whose entries are polynomials in the remaining parameters. Their determinants can then be interpolated using tools such as https://github.com/cherba29/slp-poly.
 
+This repository contains a **Python (SymPy)** implementation using YAML for input and output, alongside the original Maple scripts (`*.mpl`).
 
+---
+
+## Setup (Fresh Checkout)
+
+### Prerequisites
+
+- **Python 3.9+** (Python 3.11+ recommended)
+- `git` and `pip`
+
+### Linux / macOS
+
+```bash
+git clone https://github.com/cherba29/res-mtx.git
+cd res-mtx
+
+python3 -m venv .venv
+source .venv/bin/activate
+
+pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+> On Debian/Ubuntu, if `python3 -m venv` is unavailable, install it first with `sudo apt install python3-venv`.
+
+### Windows (PowerShell)
+
+```powershell
+git clone https://github.com/cherba29/res-mtx.git
+cd res-mtx
+
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+> **Windows tips:**
+> - In Command Prompt (`cmd.exe`), activate with `.venv\Scripts\activate.bat`.
+> - If PowerShell blocks script execution, either run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` or invoke `.venv\Scripts\python.exe` directly without activating.
+
+### Verify Installation
+
+Run the test suite to confirm everything is set up properly:
+
+```bash
+# Linux / macOS (with .venv activated)
+pytest -v
+
+# Or without activating the virtual environment:
+# Linux / macOS:  .venv/bin/python -m pytest -v
+# Windows:        .venv\Scripts\python.exe -m pytest -v
+```
+
+---
+
+## CLI Usage
+
+The main entry point is `problem2dixon_matrix.py`, which reads a polynomial system from a YAML file and writes the resulting Dixon matrix and metadata to an output YAML file.
+
+```bash
+python problem2dixon_matrix.py [OPTIONS]
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `-i`, `--input PATH` | `input.yaml` | Input YAML file defining the polynomial system |
+| `-o`, `--output PATH` | `output.yaml` | Output YAML file path |
+| `-t`, `--time-limit SECONDS` | From YAML (`time_limit`) | Override timeout in seconds (`0` disables timeout) |
+| `--row-order ORDER` | `tdeg` | Monomial order for matrix rows: `tdeg`, `plex`, `grlex`, `grevlex`, `lex` |
+| `--col-order ORDER` | `tdeg` | Monomial order for matrix columns: `tdeg`, `plex`, `grlex`, `grevlex`, `lex` |
+| `--no-factor` | `False` | Skip factoring individual matrix entries |
+| `--power-op {**,^}` | `**` | Exponentiation operator used in output expressions |
+| `--in-process` | `False` | Run in the current process without spawning a timeout worker |
+
+---
+
+## Examples
+
+### Example 1: Default System (Equilibrium of a Lorentz System)
+
+`input.yaml` defines 4 equations in 3 variables (`x`, `y`, `z`) and 2 parameters (`a`, `t`):
+
+```yaml
+name: Equilibrium of a Lorentz system
+nickname: EquLorentz
+description: Equilibrium of a Lorentz system
+time_limit: 120.0
+
+variables: [x, y, z]
+parameters: [a, t]
+
+polynomials:
+  - y*(z - t) - x - a
+  - z*(t - x) - y + a
+  - t*(x - y) - z + a
+  - x*(y - z) - t + a
+```
+
+Run with defaults (same command on Linux, macOS, and Windows once `.venv` is activated):
+
+```bash
+python problem2dixon_matrix.py
+```
+
+Console output:
+
+```text
+SUCCESS: Computed 5x5 Dixon matrix (density 96.000%, 0.022s) -> output.yaml
+```
+
+Excerpt of the generated `output.yaml`:
+
+```yaml
+program:
+  name: Problem2DixonMatrix
+  description: Creates Dixon Matrix given a polynomial system
+  version: '0.100'
+  run_by: Python 3.11.5 / SymPy 1.14.0
+  ...
+problem:
+  name: Equilibrium of a Lorentz system
+  variables: [x, y, z]
+  parameters: [a, t]
+  polynomials:
+    - expression: y*(z - t) - x - a
+      total_degree: 2
+    ...
+  projective_bounds:
+    per_polynomial: [4, 4, 8, 4]
+    total: 20
+variables: [a, t]
+matrix:
+  name: Elimination
+  type: Dixon
+  shape: [5, 5]
+  row_headers: [x_**2, x_*y_, x_, y_, '1']
+  col_headers: [y*z, z**2, y, z, '1']
+  total_time: 0.022
+  density: 96.0
+  nonzeros: 24
+  storage: sparse
+  indexing: 0-based
+  entries:
+    - row: 0
+      col: 0
+      value: t
+    - row: 0
+      col: 2
+      value: -t*(t + 1)
+    ...
+interpolate: Det(Elimination)
+status: SUCCESS
+```
+
+### Example 2: Running a Sample System with Custom Options
+
+Compute the Dixon matrix for `pol-systems/KSY94-exp.yaml` using `plex` column ordering and `^` exponentiation in the output:
+
+```bash
+python problem2dixon_matrix.py \
+  -i pol-systems/KSY94-exp.yaml \
+  -o ksy94-output.yaml \
+  --col-order plex \
+  --power-op "^"
+```
+
+*(On Windows PowerShell, replace `\` with `` ` `` or run on a single line.)*
+
+Console output:
+
+```text
+SUCCESS: Computed 2x3 Dixon matrix (density 100.000%, 0.026s) -> ksy94-output.yaml
+```
+
+### Example 3: Running Larger Included Systems & Time Limits
+
+Several benchmark polynomial systems are included in `pol-systems/`:
+
+```bash
+# LSY89 (3 equations in 2 variables, 8 parameters -> 12x12 Dixon matrix, ~0.03s)
+python problem2dixon_matrix.py -i pol-systems/LSY89prb.yaml -o lsy89-output.yaml
+
+# Kissing Circles (6 equations in 5 variables, 4 parameters -> 52x47 Dixon matrix, ~0.10s)
+python problem2dixon_matrix.py -i pol-systems/KissingCircles.yaml -o kissing-output.yaml
+
+# PDE stability problem (3 degree-8 equations in 2 variables -> 122x122 Dixon matrix, ~50s)
+python problem2dixon_matrix.py -i pol-systems/PDE.yaml -o pde-output.yaml --time-limit 120 --no-factor
+```
+
+If a run exceeds `--time-limit`, the worker is cleanly terminated and the output YAML records:
+
+```yaml
+error_message: 'out of time: Dixon matrix computation exceeded time limit of ...'
+status: ERROR
+```
+
+### Example 4: Using the Python API Directly
+
+You can import the library directly in Python scripts or interactive notebooks:
+
+```python
+import sympy as sp
+from problem2matrix import load_problem, load_output_matrix
+from lib.dixon import (
+    dixon_matrix,
+    dixon_polynomial,
+    dixon_mults,
+    lambda_matrix,
+    rsc_criteria,
+)
+from lib.dialytic import construct_dialytic_matrix
+
+# 1. Load a YAML problem and compute its Dixon matrix
+prb = load_problem("pol-systems/EquLorentz.yaml")
+M, row_headers, col_headers = dixon_matrix(prb.polynomials, prb.variables)
+print("Shape:", M.shape)
+print("Row headers:", row_headers)
+print("Col headers:", col_headers)
+
+# 2. Reload a previously generated output.yaml back into a SymPy Matrix
+M_loaded, doc = load_output_matrix("output.yaml")
+assert sp.simplify(M_loaded - M) == sp.zeros(*M.shape)
+
+# 3. Compute Dixon dialytic multipliers and matching Sylvester/dialytic matrix
+prb_ksy = load_problem("pol-systems/KSY94-exp.yaml")
+mults, T, t_rows, t_cols = dixon_mults(sp.S.One, prb_ksy.polynomials, prb_ksy.variables)
+D, d_rows, d_cols = construct_dialytic_matrix(mults, prb_ksy.polynomials, prb_ksy.variables)
+print("Transformation T:", T.shape, "Dialytic M:", D.shape)
+
+# 4. Identify independent columns (RSC criteria) and build the symbolic Lambda matrix
+indep_cols = rsc_criteria(M, prb.parameters)
+print("Independent column indices (0-based):", indep_cols)
+
+L, l_rows, l_cols, minors, minor_vals = lambda_matrix(prb_ksy.polynomials, prb_ksy.variables)
+print("Lambda matrix shape:", L.shape, "minors count:", len(minors))
+```
+
+---
+
+## YAML Schemas
+
+### Input YAML Schema
+
+```yaml
+name: Problem display name           # optional (defaults to filename stem)
+nickname: ShortName                  # optional (defaults to name)
+description: Longer description      # optional (defaults to name)
+time_limit: 120.0                    # optional timeout in seconds
+
+variables: [x, y, z]                 # required: n variables to eliminate
+parameters: [a, t]                   # optional: k remaining parameters
+
+# required: n+1 polynomials (both ^ and ** are accepted for exponentiation)
+polynomials:
+  - y*(z - t) - x - a
+  - z*(t - x) - y + a
+  - t*(x - y) - z + a
+  - x*(y - z) - t + a
+```
+
+### Output YAML Schema
+
+`problem2dixon_matrix.py` writes:
+
+- `program`: execution metadata (`name`, `description`, `version`, `run_by`, `run_on`, `run_date`, `time_limit`)
+- `problem`: problem metadata, per-polynomial total degrees, and projective bounds
+- `variables`: parameter symbols appearing in matrix entries
+- `matrix`: metadata (`name`, `type`, `shape`, `row_headers`, `col_headers`, `total_time`, `density`, `nonzeros`, `storage: sparse`, `indexing: 0-based`) and sparse `entries` (`row`, `col`, `value`)
+- `interpolate`: target expression (`Det(Elimination)`)
+- `status`: `SUCCESS` or `ERROR` (with `error_message` on failure or timeout)
+
+---
+
+## Project Structure
+
+| Python File | Maple Equivalent | Description |
+| --- | --- | --- |
+| `lib/dixon.py` | `lib/Dixon.mpl` | `dixon_matrix`, `dixon_polynomial`, `cancelation_matrix`, `cancelation_div_matrix`, `polynomial_to_matrix`, `dixon_mults`, `rsc_criteria`, `rsc`, `random_specialize`, `lambda_matrix` |
+| `lib/dialytic.py` | `lib/dialytic.mpl` | `construct_dialytic_matrix`, `size_dialytic_matrix`, `sort_monomials` |
+| `problem2matrix.py` | `Problem2Matrix.mpl` | YAML loading/writing, problem info & projective bounds, sparse matrix formatting, `build_dialytic_matrix_data`, `load_output_matrix` |
+| `problem2dixon_matrix.py` | `Problem2DixonMatrix.mpl` | CLI entry point with cross-platform timeout support |
+| `input.yaml` | `input.mpl` | Default polynomial system (Equilibrium of a Lorentz system) |
+| `output.yaml` | `output.mpl` | Default output Dixon matrix |
+| `pol-systems/*.yaml` | `pol-systems/*.mpl` | Sample systems (`EquLorentz`, `KSY94-exp`, `LSY89prb`, `KissingCircles`, `PDE`) |
+| `tests/test_res_mtx.py` | — | Pytest suite verifying algebra, Maple parity, YAML I/O, CLI, and timeouts |
+
+---
+
+## Legacy Maple Usage
+
+The original Maple scripts remain in the repository for reference. On Windows with Maple 11 installed:
+
+```powershell
+"C:\Program Files (x86)\Maple 11\bin.win\cmaple.exe" Problem2DixonMatrix.mpl
+```
