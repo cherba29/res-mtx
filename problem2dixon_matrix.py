@@ -21,7 +21,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
-from lib.dixon import dixon_matrix_sparse
+from lib.dixon import (
+    dixon_matrix_coeff_sparse,
+    dixon_matrix_lambda_sparse,
+    dixon_matrix_sparse,
+)
 from problem2matrix import (
     Problem,
     build_program_metadata,
@@ -43,8 +47,77 @@ def _make_logger(quiet: bool, t_origin: float) -> Optional[Callable[[str], None]
     return _log
 
 
+def _run_dixon_mode(
+    problem: Problem,
+    mode: str,
+    row_order: str,
+    col_order: str,
+    factor_mode: str,
+    power_op: str,
+    log: Optional[Callable[[str], None]],
+) -> Dict[str, Any]:
+    """Execute the requested Dixon representation mode and return a structured payload."""
+    t0 = time.perf_counter()
+    definitions: List[Dict[str, str]] = []
+    lambda_minors: Optional[Dict[str, Any]] = None
+
+    if mode == "expanded":
+        shape, row_h, col_h, entries = dixon_matrix_sparse(
+            problem.polynomials,
+            problem.variables,
+            row_order=row_order,
+            col_order=col_order,
+            factor_mode=factor_mode,
+            power_op=power_op,
+            progress_cb=log,
+        )
+    elif mode == "coeff":
+        shape, row_h, col_h, entries, definitions = dixon_matrix_coeff_sparse(
+            problem.polynomials,
+            problem.variables,
+            parameters=problem.parameters,
+            row_order=row_order,
+            col_order=col_order,
+            factor_mode=factor_mode,
+            power_op=power_op,
+            progress_cb=log,
+        )
+    elif mode == "lambda":
+        shape, row_h, col_h, entries, definitions, lambda_minors = (
+            dixon_matrix_lambda_sparse(
+                problem.polynomials,
+                problem.variables,
+                parameters=problem.parameters,
+                row_order=row_order,
+                col_order=col_order,
+                power_op=power_op,
+                progress_cb=log,
+            )
+        )
+    else:
+        raise ValueError(f"Unsupported mode {mode!r}; choose 'expanded', 'coeff', or 'lambda'")
+
+    elapsed = time.perf_counter() - t0
+    matrix_data = format_sparse_entries_data(
+        shape=shape,
+        name="Elimination",
+        matrix_type="Dixon",
+        row_headers=row_h,
+        col_headers=col_h,
+        entries=entries,
+        total_time=elapsed,
+        representation=mode,
+    )
+    return {
+        "matrix": matrix_data,
+        "definitions": definitions,
+        "lambda_minors": lambda_minors,
+    }
+
+
 def _dixon_worker(
     input_path_str: str,
+    mode: str,
     row_order: str,
     col_order: str,
     factor_mode: str,
@@ -57,27 +130,16 @@ def _dixon_worker(
     log = _make_logger(quiet=quiet, t_origin=t_origin)
     try:
         problem = load_problem(input_path_str)
-        t0 = time.perf_counter()
-        shape, row_h, col_h, entries = dixon_matrix_sparse(
-            problem.polynomials,
-            problem.variables,
+        result = _run_dixon_mode(
+            problem=problem,
+            mode=mode,
             row_order=row_order,
             col_order=col_order,
             factor_mode=factor_mode,
             power_op=power_op,
-            progress_cb=log,
+            log=log,
         )
-        elapsed = time.perf_counter() - t0
-        matrix_data = format_sparse_entries_data(
-            shape=shape,
-            name="Elimination",
-            matrix_type="Dixon",
-            row_headers=row_h,
-            col_headers=col_h,
-            entries=entries,
-            total_time=elapsed,
-        )
-        queue.put(("ok", matrix_data))
+        queue.put(("ok", result))
     except Exception as exc:  # pragma: no cover - surfaced to parent
         queue.put(("error", f"{type(exc).__name__}: {exc}"))
 
@@ -86,6 +148,7 @@ def _compute_matrix_with_timeout(
     input_path: Path,
     problem: Problem,
     time_limit: Optional[float],
+    mode: str,
     row_order: str,
     col_order: str,
     factor_mode: str,
@@ -95,25 +158,14 @@ def _compute_matrix_with_timeout(
 ) -> Dict[str, Any]:
     if time_limit is None or time_limit <= 0:
         log = _make_logger(quiet=quiet, t_origin=t_origin)
-        t0 = time.perf_counter()
-        shape, row_h, col_h, entries = dixon_matrix_sparse(
-            problem.polynomials,
-            problem.variables,
+        return _run_dixon_mode(
+            problem=problem,
+            mode=mode,
             row_order=row_order,
             col_order=col_order,
             factor_mode=factor_mode,
             power_op=power_op,
-            progress_cb=log,
-        )
-        elapsed = time.perf_counter() - t0
-        return format_sparse_entries_data(
-            shape=shape,
-            name="Elimination",
-            matrix_type="Dixon",
-            row_headers=row_h,
-            col_headers=col_h,
-            entries=entries,
-            total_time=elapsed,
+            log=log,
         )
 
     ctx = multiprocessing.get_context("spawn")
@@ -122,6 +174,7 @@ def _compute_matrix_with_timeout(
         target=_dixon_worker,
         args=(
             str(input_path),
+            mode,
             row_order,
             col_order,
             factor_mode,
@@ -172,6 +225,7 @@ def run_problem_to_dixon_matrix(
     input_path: Union[str, Path] = "input.yaml",
     output_path: Union[str, Path] = "output.yaml",
     time_limit: Optional[float] = None,
+    mode: str = "expanded",
     row_order: str = "tdeg",
     col_order: str = "tdeg",
     factor_entries: bool = True,
@@ -208,7 +262,7 @@ def run_problem_to_dixon_matrix(
             f"(degrees {degs}) in {len(problem.variables)} vars "
             f"{[v.name for v in problem.variables]}, "
             f"{len(problem.parameters)} params {[p.name for p in problem.parameters]} "
-            f"(time limit: {tl_str}, factor: {resolved_factor_mode})"
+            f"(mode: {mode}, time limit: {tl_str}, factor: {resolved_factor_mode})"
         )
 
     document: Dict[str, Any] = {
@@ -223,10 +277,11 @@ def run_problem_to_dixon_matrix(
     }
 
     try:
-        matrix_data = _compute_matrix_with_timeout(
+        result = _compute_matrix_with_timeout(
             input_path=in_path,
             problem=problem,
             time_limit=effective_time_limit if enforce_timeout else None,
+            mode=mode,
             row_order=row_order,
             col_order=col_order,
             factor_mode=resolved_factor_mode,
@@ -234,7 +289,11 @@ def run_problem_to_dixon_matrix(
             quiet=quiet,
             t_origin=t_origin,
         )
-        document["matrix"] = matrix_data
+        if result["definitions"]:
+            document["definitions"] = result["definitions"]
+        if result["lambda_minors"] is not None:
+            document["lambda_minors"] = result["lambda_minors"]
+        document["matrix"] = result["matrix"]
         document["interpolate"] = "Det(Elimination)"
         document["status"] = "SUCCESS"
     except TimeoutError as exc:
@@ -368,6 +427,7 @@ def run_directory_to_dixon_matrices(
     output_dir: Union[str, Path] = "dixon-matrices",
     suffix: str = "-dixon-matrix",
     time_limit: Optional[float] = None,
+    mode: str = "expanded",
     row_order: str = "tdeg",
     col_order: str = "tdeg",
     factor_mode: str = "auto",
@@ -415,6 +475,7 @@ def run_directory_to_dixon_matrices(
                 input_path=in_file,
                 output_path=out_file,
                 time_limit=time_limit,
+                mode=mode,
                 row_order=row_order,
                 col_order=col_order,
                 factor_mode=factor_mode,
@@ -526,6 +587,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--mode",
+        choices=["expanded", "coeff", "lambda"],
+        default="expanded",
+        help=(
+            "Matrix representation mode: 'expanded' (default: fully expanded parameter polynomials), "
+            "'coeff' (abstract compound monomial coefficients into c0, c1, ... definitions), or "
+            "'lambda' (Cauchy-Binet bracket decomposition with unexpanded minor determinants)"
+        ),
+    )
+    parser.add_argument(
         "-t",
         "--time-limit",
         type=float,
@@ -588,6 +659,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             output_dir=out_dir,
             suffix=args.suffix,
             time_limit=args.time_limit,
+            mode=args.mode,
             row_order=args.row_order,
             col_order=args.col_order,
             factor_mode=factor_mode,
@@ -603,6 +675,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         input_path=in_path,
         output_path=out_path,
         time_limit=args.time_limit,
+        mode=args.mode,
         row_order=args.row_order,
         col_order=args.col_order,
         factor_mode=factor_mode,

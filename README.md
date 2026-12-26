@@ -77,6 +77,7 @@ python problem2dixon_matrix.py [OPTIONS]
 | `-i`, `--input PATH` | `input.yaml` | Input YAML file **or** directory of YAML files |
 | `-o`, `--output PATH` | `output.yaml` / `dixon-matrices` | Output YAML file (single-file mode) **or** output directory (folder mode) |
 | `--suffix STR` | `-dixon-matrix` | Suffix attached before `.yaml` in folder mode (e.g. `example-dixon-matrix.yaml`) |
+| `--mode {expanded,coeff,lambda}` | `expanded` | Representation mode: `expanded` (explicit parameter polynomials), `coeff` (abstract compound monomial coefficients into `c0, c1, ...`), or `lambda` (Cauchy-Binet bracket decomposition with unexpanded minors — ideal for many-parameter systems like `StewartPlatform7x7`) |
 | `-t`, `--time-limit SECONDS` | From YAML (`time_limit`) | Override timeout in seconds per system (`0` disables timeout) |
 | `--row-order ORDER` | `tdeg` | Monomial order for matrix rows: `tdeg`, `plex`, `grlex`, `grevlex`, `lex` |
 | `--col-order ORDER` | `tdeg` | Monomial order for matrix columns: `tdeg`, `plex`, `grlex`, `grevlex`, `lex` |
@@ -205,6 +206,14 @@ python problem2dixon_matrix.py -i pol-systems/KissingCircles.yaml -o kissing-out
 
 # PDE stability problem (3 degree-8 equations in 2 variables -> 122x122 Dixon matrix, ~16s)
 python problem2dixon_matrix.py -i pol-systems/PDE.yaml -o pde-output.yaml --col-order plex --power-op "^"
+
+# Generic 37-parameter StewartPlatform7x7 via Cauchy-Binet Lambda mode (~11s -> 219x165, 40,404 minors)
+python problem2dixon_matrix.py -i pol-systems/StewartPlatform7x7.yaml -o stewart-lambda.yaml --mode lambda
+python mtx2slp.py -i stewart-lambda.yaml -o stewart.slp --max-minor
+
+# Abstract compound monomial coefficients into c0, c1, ... definitions (--mode coeff)
+python problem2dixon_matrix.py -i pol-systems/ConfAnalCyclicMoleculeGU.yaml -o molecule-coeff.yaml --mode coeff
+python mtx2slp.py -i molecule-coeff.yaml -o molecule.slp
 ```
 
 If a run exceeds `--time-limit`, the worker is cleanly terminated and the output YAML records:

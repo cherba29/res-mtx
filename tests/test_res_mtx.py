@@ -39,6 +39,7 @@ from problem2matrix import (
     load_output_matrix,
     load_problem,
     matrix_density,
+    parse_polynomial,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -418,7 +419,9 @@ def _eval_slp_file(slp_text: str, var_values: dict[str, int]) -> int:
         r"^([A-Za-z_][A-Za-z0-9_]*)\s*:=\s*array\(\s*`sparse`\s*,\s*(\d+)\.\.(\d+)\s*,\s*(\d+)\.\.(\d+)\s*,\s*\[(.*)\]\s*\)$",
         re.S,
     )
-    det_re = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:=\s*det\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)$")
+    det_re = re.compile(
+        r"^([A-Za-z_][A-Za-z0-9_]*)\s*:=\s*(?:(-?[^;]+?)\*)?det\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)$"
+    )
     assign_re = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:=\s*(.+)$", re.S)
     entry_re = re.compile(r"\(\s*(\d+)\s*,\s*(\d+)\s*\)\s*=\s*")
 
@@ -457,11 +460,13 @@ def _eval_slp_file(slp_text: str, var_values: dict[str, int]) -> int:
 
         m_det = det_re.match(stmt)
         if m_det:
-            lhs, mtx_name = m_det.groups()
+            lhs, prefix, mtx_name = m_det.groups()
             assert mtx_name in matrices, f"Unknown matrix {mtx_name}"
             mat = matrices[mtx_name]
             assert mat.rows == mat.cols, "det() requires square matrix"
             val = int(mat.det())
+            if prefix is not None:
+                val = int(_eval_expr(prefix)) * val
             env[lhs] = val
             last_val = val
             continue
@@ -669,4 +674,103 @@ def test_directory_batch_mode_and_summary_table(tmp_path: Path) -> None:
     assert "KSY94-exp" in table
     assert "HeronsFormula" in table
     assert "3 SUCCESS, 0 TIMEOUT, 0 ERROR" in table
+
+
+def test_mode_coeff_and_mode_lambda_exact_parity(tmp_path: Path) -> None:
+    """Both --mode coeff (1B) and --mode lambda (1A) must match expanded Dixon matrix & SLP."""
+    # Test on KSY94-exp (has compound coefficients AND rectangular 2x3 matrix)
+    # and EquLorentz (square 5x5 matrix)
+    for sys_file, test_pt, use_max_minor in [
+        ("EquLorentz.yaml", {"a": 3, "t": 5}, False),
+        ("KSY94-exp.yaml", {"a": 3, "b": 5, "c": 7}, True),
+    ]:
+        prb_path = REPO_ROOT / "pol-systems" / sys_file
+        prb = load_problem(prb_path)
+        ref_mtx, _, _ = dixon_matrix(prb.polynomials, prb.variables)
+
+        for mode in ("coeff", "lambda"):
+            yaml_out = tmp_path / f"{prb_path.stem}_{mode}.yaml"
+            doc = run_problem_to_dixon_matrix(
+                input_path=prb_path,
+                output_path=yaml_out,
+                mode=mode,
+                enforce_timeout=False,
+                quiet=True,
+            )
+            assert doc["status"] == "SUCCESS"
+            assert doc["matrix"]["representation"] == mode
+            if mode == "lambda":
+                assert "lambda_minors" in doc
+                assert len(doc["lambda_minors"]["minors"]) > 0
+
+            # Expanding definitions & lambda minors recovers the exact Dixon polynomial
+            # (Note: in coeff mode, algebraic relations among abstracted coefficients can
+            # produce an extra row/col that simplifies to 0 upon substitution, as in KSY94-exp.)
+            expanded_mtx, loaded_doc = load_output_matrix(yaml_out, expand_definitions=True)
+            rh_syms = {s.name: s for s in prb.variables + [sp.Symbol(f"{v.name}_") for v in prb.variables]}
+            row_vec_m = sp.Matrix([[parse_polynomial(h, rh_syms) for h in loaded_doc["matrix"]["row_headers"]]])
+            col_vec_m = sp.Matrix([parse_polynomial(h, rh_syms) for h in loaded_doc["matrix"]["col_headers"]])
+            dix_pol_mode = sp.expand((row_vec_m * expanded_mtx * col_vec_m)[0, 0])
+            ref_dix_pol, _ = dixon_polynomial(prb.polynomials, prb.variables)
+            assert sp.expand(dix_pol_mode - ref_dix_pol) == 0
+
+            # Convert to SLP and verify numerical determinant matches exact SymPy determinant
+            slp_out = tmp_path / f"{prb_path.stem}_{mode}.slp"
+            cli_args = ["-i", str(yaml_out), "-o", str(slp_out), "-q"]
+            if use_max_minor:
+                cli_args.append("--max-minor")
+            assert mtx2slp_cli_main(cli_args) == 0
+            slp_text = slp_out.read_text(encoding="utf-8")
+
+            got = _eval_slp_file(slp_text, test_pt)
+            if use_max_minor:
+                import re
+
+                m_sub = re.search(r"rows=(\[[^\]]+\]), cols=(\[[^\]]+\])", slp_text)
+                assert m_sub is not None
+                sel_r = eval(m_sub.group(1))
+                sel_c = eval(m_sub.group(2))
+                want_det = expanded_mtx.extract(sel_r, sel_c).det()
+            else:
+                want_det = expanded_mtx.det()
+            want = int(want_det.subs({sp.Symbol(k): v for k, v in test_pt.items()}))
+            assert got == want and got != 0
+
+
+def test_mode_lambda_on_generic_21_param_system(tmp_path: Path) -> None:
+    """Verify --mode lambda + Laplace peeling + det() SLP on generic.yaml (21 parameters)."""
+    prb_path = REPO_ROOT / "pol-systems" / "generic.yaml"
+    yaml_out = tmp_path / "generic_lambda.yaml"
+    slp_out = tmp_path / "generic_lambda.slp"
+
+    doc = run_problem_to_dixon_matrix(
+        input_path=prb_path,
+        output_path=yaml_out,
+        mode="lambda",
+        enforce_timeout=False,
+        quiet=True,
+    )
+    assert doc["status"] == "SUCCESS"
+    assert doc["matrix"]["shape"] == [6, 6]
+    assert len(doc["lambda_minors"]["minors"]) == 33
+
+    rc = mtx2slp_cli_main(["-i", str(yaml_out), "-o", str(slp_out), "-q"])
+    assert rc == 0
+    slp_text = slp_out.read_text(encoding="utf-8")
+    assert "det(F0)" in slp_text or "lam0 :=" in slp_text
+    assert "result := det(mtx);" in slp_text
+
+    # Compare numerical determinant at prime parameter point against direct Dixon matrix
+    prb = load_problem(prb_path)
+    vals = {}
+    p = 137
+    for s in prb.parameters:
+        p = int(sp.nextprime(p))
+        vals[s.name] = p
+
+    got = _eval_slp_file(slp_text, vals)
+    num_pols = [pol.subs({sp.Symbol(k): v for k, v in vals.items()}) for pol in prb.polynomials]
+    direct_mtx, _, _ = dixon_matrix(num_pols, prb.variables)
+    want = int(direct_mtx.det())
+    assert got == want and got != 0
 

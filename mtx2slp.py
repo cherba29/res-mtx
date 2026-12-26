@@ -3,6 +3,12 @@
 Generates a Straight-Line Program (``.slp``) compatible with
 https://github.com/cherba29/slp-poly (Maple-like sparse array + ``det(...)`` syntax).
 
+Supports all three matrix representation modes produced by ``problem2dixon_matrix.py``:
+  - ``expanded``: standard polynomial matrix entries in the original parameters.
+  - ``coeff``: compound monomial coefficients abstracted into ``definitions`` (``c0, c1, ...``).
+  - ``lambda``: Cauchy-Binet bracket decomposition (``lambda_minors``) with Laplace
+    1-nonzero row/column peeling and automatic submatrix deduplication.
+
 Fast path avoids parsing large matrices into SymPy ``Expr`` trees:
   - Uses ``yaml.CSafeLoader`` for fast YAML ingestion.
   - Uses modular ``GF(2^61 - 1)`` Gaussian elimination for ``--max-minor`` pivot selection.
@@ -14,7 +20,7 @@ Usage::
     python mtx2slp.py
     python mtx2slp.py -i output.yaml -o output.slp
     python mtx2slp.py -i PDE-output.yaml -o PDE-dixon-matrix.slp --max-minor
-    python mtx2slp.py -i PDE-output.yaml -o PDE-dixon-matrix.slp --max-minor --cse
+    python mtx2slp.py -i StewartPlatform7x7-lambda.yaml -o stewart.slp --max-minor
 """
 
 from __future__ import annotations
@@ -38,6 +44,7 @@ ProgressCallback = Callable[[str], None]
 
 _RESERVED_KEYWORDS: Set[str] = {"table", "array", "det"}
 _VALID_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Scanner.ll rule: _[[:alnum:]_]+_ enters comment_state and skips until ';'
 _COMMENT_TRAP_RE = re.compile(r"^_[A-Za-z0-9_]+_$")
 _SAFE_EXPR_RE = re.compile(r"^[0-9A-Za-z_+\-*/^()\s]+$")
@@ -148,7 +155,6 @@ def _safe_eval_expr_mod(
         val = eval(py_expr, {"__builtins__": {}}, int_vals)
         return int(val) % mod
 
-    # Expression contains division: validate AST and evaluate with exact Fractions
     tree = ast.parse(py_expr, mode="eval")
     for node in ast.walk(tree):
         if not isinstance(node, _ALLOWED_AST_NODES):
@@ -181,6 +187,43 @@ def _safe_eval_expr_mod(
 
     q = _eval_frac(tree)
     return (q.numerator * pow(q.denominator, mod - 2, mod)) % mod
+
+
+def _det_mod(mat: List[List[int]], mod: int) -> int:
+    """Compute determinant of a square matrix modulo prime ``mod``."""
+    n = len(mat)
+    if n == 0:
+        return 1
+    if n == 1:
+        return mat[0][0] % mod
+    if n == 2:
+        return (mat[0][0] * mat[1][1] - mat[0][1] * mat[1][0]) % mod
+
+    A = [row[:] for row in mat]
+    det = 1
+    for i in range(n):
+        piv = -1
+        for r in range(i, n):
+            if A[r][i]:
+                piv = r
+                break
+        if piv == -1:
+            return 0
+        if piv != i:
+            A[i], A[piv] = A[piv], A[i]
+            det = (-det) % mod
+        d = A[i][i]
+        det = (det * d) % mod
+        inv = pow(d, mod - 2, mod)
+        row_i = A[i]
+        for r in range(i + 1, n):
+            f = A[r][i]
+            if f:
+                fac = (f * inv) % mod
+                row_r = A[r]
+                for c in range(i + 1, n):
+                    row_r[c] = (row_r[c] - fac * row_i[c]) % mod
+    return det
 
 
 def _rref_pivots_mod(
@@ -220,23 +263,14 @@ def _rref_pivots_mod(
     return pivots
 
 
-def select_max_rank_minor_sparse(
-    shape: Tuple[int, int],
-    entries: Sequence[Tuple[int, int, str]],
+def _evaluate_preamble_mod(
     var_names: Sequence[str],
+    definitions: Sequence[Dict[str, Any]],
+    lambda_minors: Optional[Dict[str, Any]],
     start_prime: int = 137,
     mod: int = _MOD_PRIME,
-    progress_cb: Optional[ProgressCallback] = None,
-) -> Tuple[List[int], List[int]]:
-    """Fast maximal-rank square minor selection via ``GF(2^61 - 1)`` elimination.
-
-    Evaluates the sparse polynomial entries directly at prime points modulo ``mod``
-    and computes pivot columns and pivot rows without SymPy parsing or rational swell.
-    """
-    n_rows, n_cols = shape
-    if n_rows == 0 or n_cols == 0:
-        raise ValueError("Cannot select a minor from an empty matrix")
-
+) -> Tuple[Dict[str, int], Dict[str, Fraction]]:
+    """Evaluate parameters, ``definitions``, and ``lambda_minors`` modulo ``mod``."""
     int_vals: Dict[str, int] = {}
     frac_vals: Dict[str, Fraction] = {}
     p = start_prime
@@ -244,6 +278,69 @@ def select_max_rank_minor_sparse(
         p = int(sp.nextprime(p))
         int_vals[name] = p
         frac_vals[name] = Fraction(p)
+
+    for defn in definitions:
+        sym = str(defn["symbol"])
+        val = _safe_eval_expr_mod(str(defn["expression"]), int_vals, frac_vals, mod)
+        int_vals[sym] = val
+        frac_vals[sym] = Fraction(val)
+
+    if lambda_minors is not None:
+        f_rows, f_cols = (
+            int(lambda_minors["coeff_matrix_shape"][0]),
+            int(lambda_minors["coeff_matrix_shape"][1]),
+        )
+        f_num = [[0] * f_cols for _ in range(f_rows)]
+        for item in lambda_minors.get("coeff_matrix_entries", []):
+            r = int(item["row"])
+            c = int(item["col"])
+            f_num[r][c] = _safe_eval_expr_mod(str(item["value"]), int_vals, frac_vals, mod)
+
+        for minor in lambda_minors.get("minors", []):
+            sym = str(minor["symbol"])
+            cols = [int(c) for c in minor["cols"]]
+            sub_f = [[f_num[r][c] for c in cols] for r in range(f_rows)]
+            val = _det_mod(sub_f, mod)
+            int_vals[sym] = val
+            frac_vals[sym] = Fraction(val)
+
+    return int_vals, frac_vals
+
+
+def select_max_rank_minor_sparse(
+    shape: Tuple[int, int],
+    entries: Sequence[Tuple[int, int, str]],
+    var_names: Sequence[str],
+    definitions: Sequence[Dict[str, Any]] = (),
+    lambda_minors: Optional[Dict[str, Any]] = None,
+    start_prime: int = 137,
+    mod: int = _MOD_PRIME,
+    progress_cb: Optional[ProgressCallback] = None,
+) -> Tuple[List[int], List[int]]:
+    """Fast maximal-rank square minor selection via ``GF(2^61 - 1)`` elimination.
+
+    Evaluates parameters, ``definitions``, ``lambda_minors``, and matrix entries directly
+    modulo ``mod`` without SymPy parsing or rational swell.
+    """
+    n_rows, n_cols = shape
+    if n_rows == 0 or n_cols == 0:
+        raise ValueError("Cannot select a minor from an empty matrix")
+
+    t_preamble = time.perf_counter()
+    int_vals, frac_vals = _evaluate_preamble_mod(
+        var_names=var_names,
+        definitions=definitions,
+        lambda_minors=lambda_minors,
+        start_prime=start_prime,
+        mod=mod,
+    )
+    if progress_cb is not None and (definitions or lambda_minors):
+        n_lams = len(lambda_minors.get("minors", [])) if isinstance(lambda_minors, dict) else 0
+        _emit(
+            progress_cb,
+            f"      Evaluated {len(definitions):,} defs + {n_lams:,} lambda minors mod 2^61-1 "
+            f"in {time.perf_counter() - t_preamble:.2f}s",
+        )
 
     t_eval = time.perf_counter()
     rows_mod = [[0] * n_cols for _ in range(n_rows)]
@@ -337,6 +434,246 @@ def select_max_rank_minor(
             f"Internal error: pivot row count ({len(pivot_rows)}) != pivot col count ({len(pivot_cols)})"
         )
     return pivot_rows, pivot_cols
+
+
+def _needs_parens_in_mul(s: str) -> bool:
+    """Return True if ``s`` needs parentheses when appearing as a factor in a product."""
+    s = s.strip()
+    if _VALID_ID_RE.match(s) or s.isdigit():
+        return False
+    # Check if top-level (depth 0) contains + or - (beyond a leading unary minus)
+    depth = 0
+    for idx, ch in enumerate(s):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif depth == 0 and ch in "+-" and idx > 0:
+            return True
+    return False
+
+
+def _format_signed_product(sign: int, raw_factors: Sequence[str]) -> str:
+    """Format ``sign * prod(raw_factors)`` cleanly for ``slp-poly``."""
+    cur_sign = sign
+    factors: List[str] = []
+    for f in raw_factors:
+        fs = f.strip()
+        if fs == "0":
+            return "0"
+        if fs == "1":
+            continue
+        if fs == "-1":
+            cur_sign = -cur_sign
+            continue
+        if fs.startswith("-") and not _needs_parens_in_mul(fs[1:]):
+            cur_sign = -cur_sign
+            fs = fs[1:].strip()
+            if fs == "1":
+                continue
+        if _needs_parens_in_mul(fs):
+            fs = f"({fs})"
+        factors.append(fs)
+
+    if not factors:
+        return "-1" if cur_sign < 0 else "1"
+    body = "*".join(factors)
+    return f"-{body}" if cur_sign < 0 else body
+
+
+def _peel_submatrix(
+    sub_grid: List[List[str]],
+) -> Tuple[int, List[str], List[List[str]]]:
+    """Iteratively peel 1-nonzero rows and columns via Laplace expansion.
+
+    Returns ``(sign, scalar_factors, core_grid)`` such that
+    ``det(sub_grid) == sign * prod(scalar_factors) * det(core_grid)``.
+    If a zero row/column is found, returns ``(0, [], [])``.
+    """
+    m = len(sub_grid)
+    active_rows = list(range(m))
+    active_cols = list(range(m))
+    sign = 1
+    factors: List[str] = []
+
+    while active_rows:
+        peeled = False
+        # Check rows for 0 or 1 nonzero entries
+        for r_pos, r_orig in enumerate(active_rows):
+            nz_cols = [
+                c_pos
+                for c_pos, c_orig in enumerate(active_cols)
+                if sub_grid[r_orig][c_orig] != "0"
+            ]
+            if not nz_cols:
+                return 0, [], []
+            if len(nz_cols) == 1:
+                c_pos = nz_cols[0]
+                c_orig = active_cols[c_pos]
+                if (r_pos + c_pos) % 2:
+                    sign = -sign
+                factors.append(sub_grid[r_orig][c_orig])
+                active_rows.pop(r_pos)
+                active_cols.pop(c_pos)
+                peeled = True
+                break
+        if peeled:
+            continue
+
+        # Check columns for 0 or 1 nonzero entries
+        for c_pos, c_orig in enumerate(active_cols):
+            nz_rows = [
+                r_pos
+                for r_pos, r_orig in enumerate(active_rows)
+                if sub_grid[r_orig][c_orig] != "0"
+            ]
+            if not nz_rows:
+                return 0, [], []
+            if len(nz_rows) == 1:
+                r_pos = nz_rows[0]
+                r_orig = active_rows[r_pos]
+                if (r_pos + c_pos) % 2:
+                    sign = -sign
+                factors.append(sub_grid[r_orig][c_orig])
+                active_rows.pop(r_pos)
+                active_cols.pop(c_pos)
+                peeled = True
+                break
+        if not peeled:
+            break
+
+    core = [
+        [sub_grid[r_orig][c_orig] for c_orig in active_cols]
+        for r_orig in active_rows
+    ]
+    return sign, factors, core
+
+
+def _emit_lambda_minor_slp_lines(
+    lambda_minors: Dict[str, Any],
+    needed_lams: Set[str],
+    forbidden: Set[str],
+    progress_cb: Optional[ProgressCallback] = None,
+) -> Tuple[List[str], Set[str]]:
+    """Generate SLP lines computing all ``needed_lams`` with Laplace peeling & deduplication.
+
+    Returns ``(slp_lines, referenced_coeff_symbols)``.
+    """
+    t0 = time.perf_counter()
+    f_rows, f_cols = (
+        int(lambda_minors["coeff_matrix_shape"][0]),
+        int(lambda_minors["coeff_matrix_shape"][1]),
+    )
+    f_grid = [["0"] * f_cols for _ in range(f_rows)]
+    for item in lambda_minors.get("coeff_matrix_entries", []):
+        r = int(item["row"])
+        c = int(item["col"])
+        f_grid[r][c] = expr_to_slp(str(item["value"]).strip())
+
+    lines: List[str] = []
+    referenced_syms: Set[str] = set()
+    # Deduplicate peeled k x k cores (k >= 3): core_key -> det_symbol_name
+    core_det_cache: Dict[Tuple[int, Tuple[Tuple[int, int, str], ...]], str] = {}
+    mtx_name_gen = iter(_fresh_temp_names("F", forbidden))
+    det_name_gen = iter(_fresh_temp_names("d", forbidden))
+
+    n_emitted = 0
+    n_arrays = 0
+    n_reused = 0
+
+    for minor in lambda_minors.get("minors", []):
+        lam_sym = str(minor["symbol"])
+        if lam_sym not in needed_lams:
+            continue
+        n_emitted += 1
+        cols = [int(c) for c in minor["cols"]]
+        sub_grid = [[f_grid[r][c] for c in cols] for r in range(f_rows)]
+
+        sign, factors, core = _peel_submatrix(sub_grid)
+        if sign == 0:
+            lines.append(f"{lam_sym} := 0;")
+            continue
+
+        for fac in factors:
+            referenced_syms.update(_IDENT_RE.findall(fac))
+
+        k = len(core)
+        if k == 0:
+            rhs = _format_signed_product(sign, factors)
+            lines.append(f"{lam_sym} := {rhs};")
+        elif k == 1:
+            referenced_syms.update(_IDENT_RE.findall(core[0][0]))
+            rhs = _format_signed_product(sign, factors + [core[0][0]])
+            lines.append(f"{lam_sym} := {rhs};")
+        elif k == 2:
+            a, b = core[0][0], core[0][1]
+            c, d = core[1][0], core[1][1]
+            for e in (a, b, c, d):
+                if e != "0":
+                    referenced_syms.update(_IDENT_RE.findall(e))
+            t1 = _format_signed_product(1, [a, d]) if (a != "0" and d != "0") else "0"
+            t2 = _format_signed_product(1, [b, c]) if (b != "0" and c != "0") else "0"
+            if t1 == "0" and t2 == "0":
+                lines.append(f"{lam_sym} := 0;")
+            elif t2 == "0":
+                rhs = _format_signed_product(sign, factors + [t1])
+                lines.append(f"{lam_sym} := {rhs};")
+            elif t1 == "0":
+                rhs = _format_signed_product(-sign, factors + [t2])
+                lines.append(f"{lam_sym} := {rhs};")
+            else:
+                if t2.startswith("-"):
+                    det2 = f"{t1} + {t2[1:]}"
+                else:
+                    det2 = f"{t1} - {t2}"
+                rhs = _format_signed_product(sign, factors + [det2])
+                lines.append(f"{lam_sym} := {rhs};")
+        else:
+            nz_core = tuple(
+                (r, c, core[r][c])
+                for r in range(k)
+                for c in range(k)
+                if core[r][c] != "0"
+            )
+            for _, _, val_s in nz_core:
+                referenced_syms.update(_IDENT_RE.findall(val_s))
+
+            core_key = (k, nz_core)
+            cached_det = core_det_cache.get(core_key)
+            if cached_det is not None:
+                n_reused += 1
+                rhs = _format_signed_product(sign, factors + [cached_det])
+                lines.append(f"{lam_sym} := {rhs};")
+            else:
+                f_name = next(mtx_name_gen)
+                forbidden.add(f_name)
+                n_arrays += 1
+                entry_strs = ", ".join(
+                    f"({r + 1},{c + 1})={v}" for r, c, v in nz_core
+                )
+                lines.append(
+                    f"{f_name} := array(`sparse`, 1..{k}, 1..{k}, [{entry_strs}]);"
+                )
+                # Check if sign==1 and factors is empty (or all '1'): bind directly to lam_sym!
+                effective_prod = _format_signed_product(sign, factors)
+                if effective_prod == "1":
+                    lines.append(f"{lam_sym} := det({f_name});")
+                    core_det_cache[core_key] = lam_sym
+                else:
+                    d_name = next(det_name_gen)
+                    forbidden.add(d_name)
+                    lines.append(f"{d_name} := det({f_name});")
+                    core_det_cache[core_key] = d_name
+                    rhs = _format_signed_product(sign, factors + [d_name])
+                    lines.append(f"{lam_sym} := {rhs};")
+
+    _emit(
+        progress_cb,
+        f"      Emitted {n_emitted:,} active lambda minor(s) "
+        f"({n_arrays:,} unique submatrix dets, {n_reused:,} reused via Laplace peeling) "
+        f"in {time.perf_counter() - t0:.2f}s",
+    )
+    return lines, referenced_syms
 
 
 def _poly_monomial_cse(
@@ -516,18 +853,31 @@ def sparse_matrix_to_slp(
 
     orig_rows, orig_cols = shape
     param_names: List[str] = [str(v) for v in doc.get("variables", [])]
+    definitions: List[Dict[str, Any]] = list(doc.get("definitions", []))
+    lambda_minors: Optional[Dict[str, Any]] = doc.get("lambda_minors")
 
-    # Collect any additional identifier names appearing in entries
     if not param_names:
         found_ids: Set[str] = set()
         for _, _, v_str in entries:
-            found_ids.update(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", v_str))
+            found_ids.update(_IDENT_RE.findall(v_str))
         all_param_names = sorted(found_ids)
     else:
         all_param_names = list(dict.fromkeys(param_names))
 
     for p_name in all_param_names:
         validate_slp_identifier(p_name, kind="variable/parameter")
+
+    def_names = [str(d["symbol"]) for d in definitions]
+    for d_name in def_names:
+        validate_slp_identifier(d_name, kind="definition symbol")
+
+    lam_names = (
+        [str(m["symbol"]) for m in lambda_minors.get("minors", [])]
+        if isinstance(lambda_minors, dict)
+        else []
+    )
+    for l_name in lam_names:
+        validate_slp_identifier(l_name, kind="lambda minor symbol")
 
     # Select submatrix if requested
     if max_minor and (row_indices is not None or col_indices is not None):
@@ -539,7 +889,12 @@ def sparse_matrix_to_slp(
             f"[2/4] Selecting maximal-rank square minor from {orig_rows}x{orig_cols} matrix...",
         )
         sel_rows, sel_cols = select_max_rank_minor_sparse(
-            shape, entries, all_param_names, progress_cb=progress_cb
+            shape=shape,
+            entries=entries,
+            var_names=all_param_names,
+            definitions=definitions,
+            lambda_minors=lambda_minors,
+            progress_cb=progress_cb,
         )
     else:
         sel_rows = list(row_indices) if row_indices is not None else list(range(orig_rows))
@@ -563,12 +918,12 @@ def sparse_matrix_to_slp(
         )
 
     # Choose non-colliding matrix and result names
-    forbidden: Set[str] = set(all_param_names)
+    forbidden: Set[str] = set(all_param_names) | set(def_names) | set(lam_names)
     if matrix_name is not None:
         validate_slp_identifier(matrix_name, kind="matrix name")
         if matrix_name in forbidden:
             raise ValueError(
-                f"Matrix name {matrix_name!r} collides with a polynomial parameter"
+                f"Matrix name {matrix_name!r} collides with a parameter/definition/lambda symbol"
             )
         mtx_id = matrix_name
     else:
@@ -579,7 +934,7 @@ def sparse_matrix_to_slp(
         validate_slp_identifier(result_name, kind="result name")
         if result_name in forbidden:
             raise ValueError(
-                f"Result name {result_name!r} collides with a parameter or matrix name"
+                f"Result name {result_name!r} collides with a parameter, definition, or matrix name"
             )
         res_id = result_name
     else:
@@ -603,7 +958,42 @@ def sparse_matrix_to_slp(
     nonzero_coords = [(r1, c1) for r1, c1, _ in remapped]
     nonzero_strs = [val_s for _, _, val_s in remapped]
 
-    # Optional Common Subexpression Elimination
+    # Collect identifiers referenced in the selected matrix entries
+    referenced_in_matrix: Set[str] = set()
+    for val_s in nonzero_strs:
+        referenced_in_matrix.update(_IDENT_RE.findall(val_s))
+
+    # Build lambda minor SLP lines (only for active lambdas actually referenced by the submatrix!)
+    lambda_lines: List[str] = []
+    referenced_in_lambdas: Set[str] = set()
+    if isinstance(lambda_minors, dict):
+        needed_lams = referenced_in_matrix & set(lam_names)
+        lambda_lines, referenced_in_lambdas = _emit_lambda_minor_slp_lines(
+            lambda_minors=lambda_minors,
+            needed_lams=needed_lams,
+            forbidden=forbidden,
+            progress_cb=progress_cb,
+        )
+
+    # Prune definitions to only those transitively referenced by matrix entries or active lambdas
+    needed_syms = referenced_in_matrix | referenced_in_lambdas
+    if definitions:
+        # Walk backwards so chained definitions are kept
+        kept_defs_rev: List[Dict[str, str]] = []
+        for defn in reversed(definitions):
+            sym = str(defn["symbol"])
+            if sym in needed_syms:
+                expr_s = expr_to_slp(str(defn["expression"]).strip())
+                kept_defs_rev.append({"symbol": sym, "expression": expr_s})
+                needed_syms.update(_IDENT_RE.findall(expr_s))
+        kept_defs = list(reversed(kept_defs_rev))
+    else:
+        kept_defs = []
+
+    # Optional Common Subexpression Elimination on matrix entries
+    cse_var_names = list(
+        dict.fromkeys(all_param_names + [d["symbol"] for d in kept_defs] + lam_names)
+    )
     cse_assignments: List[Tuple[str, str]] = []
     if use_cse and nonzero_strs:
         total_chars = sum(len(s) for s in nonzero_strs)
@@ -620,11 +1010,11 @@ def sparse_matrix_to_slp(
         )
         if effective_cse == "sympy":
             cse_assignments, nonzero_strs = _sympy_expr_cse(
-                nonzero_strs, all_param_names, forbidden, progress_cb=progress_cb
+                nonzero_strs, cse_var_names, forbidden, progress_cb=progress_cb
             )
         else:
             cse_assignments, nonzero_strs = _poly_monomial_cse(
-                nonzero_strs, all_param_names, forbidden, progress_cb=progress_cb
+                nonzero_strs, cse_var_names, forbidden, progress_cb=progress_cb
             )
     else:
         _emit(
@@ -639,7 +1029,8 @@ def sparse_matrix_to_slp(
         mtx_info = doc.get("matrix", {})
         prb_name = prb_info.get("name", "Polynomial System")
         mtx_type = mtx_info.get("type", "Resultant")
-        lines.append(f"# SLP for {mtx_type} matrix determinant: {prb_name}")
+        rep = mtx_info.get("representation", "expanded")
+        lines.append(f"# SLP for {mtx_type} matrix determinant ({rep}): {prb_name}")
         if all_param_names:
             lines.append(f"# Variables: {', '.join(all_param_names)}")
         if (n_rows, n_cols) != shape:
@@ -650,6 +1041,19 @@ def sparse_matrix_to_slp(
             lines.append(f"# Nonzeros in submatrix: {len(nonzero_coords)}")
         else:
             lines.append(f"# Matrix size: {n_rows}x{n_cols}, nonzeros: {len(nonzero_coords)}")
+        lines.append("")
+
+    if kept_defs:
+        if include_comments:
+            lines.append(f"# Abstracted polynomial coefficients ({len(kept_defs)})")
+        for defn in kept_defs:
+            lines.append(f"{defn['symbol']} := {defn['expression']};")
+        lines.append("")
+
+    if lambda_lines:
+        if include_comments:
+            lines.append("# Cauchy-Binet maximal minor brackets")
+        lines.extend(lambda_lines)
         lines.append("")
 
     for sym_name, sub_expr_str in cse_assignments:
@@ -733,7 +1137,8 @@ def convert_yaml_to_slp(
     _emit(
         log,
         f"      Loaded {shape[0]}x{shape[1]} matrix ({len(entries):,} nonzeros, "
-        f"vars={doc.get('variables', [])}) in {time.perf_counter() - t_load:.2f}s",
+        f"mode={doc.get('matrix', {}).get('representation', 'expanded')}, "
+        f"vars={len(doc.get('variables', []))}) in {time.perf_counter() - t_load:.2f}s",
     )
 
     slp_text = sparse_matrix_to_slp(
@@ -860,7 +1265,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         _emit(
             log,
             f"      Loaded {shape[0]}x{shape[1]} matrix ({len(entries):,} nonzeros, "
-            f"vars={doc.get('variables', [])}) in {time.perf_counter() - t_load:.2f}s",
+            f"mode={doc.get('matrix', {}).get('representation', 'expanded')}, "
+            f"vars={len(doc.get('variables', []))}) in {time.perf_counter() - t_load:.2f}s",
         )
 
         row_indices = _parse_index_list(args.rows, shape[0], "row")

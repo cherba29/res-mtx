@@ -19,7 +19,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 import sympy as sp
 from sympy.polys.matrices import DomainMatrix
 
-from .dialytic import construct_dialytic_matrix, sort_monomials
+from .dialytic import construct_dialytic_matrix, poly_terms_dict, sort_monomials
 
 ProgressCallback = Callable[[str], None]
 
@@ -1141,6 +1141,559 @@ def dixon_matrix_sparse(
     r_strs = [str(h).replace("**", power_op) if power_op != "**" else str(h) for h in row_headers]
     c_strs = [str(h).replace("**", power_op) if power_op != "**" else str(h) for h in col_headers]
     return (n_rows, n_cols), r_strs, c_strs, formatted_entries
+
+
+def _is_simple_coeff(coeff: sp.Expr) -> bool:
+    """Return True if ``coeff`` is a constant, single symbol, or negated single symbol."""
+    if coeff.is_Integer or coeff.is_Rational or isinstance(coeff, sp.Symbol):
+        return True
+    if coeff.is_Mul and len(coeff.args) == 2:
+        a0, a1 = coeff.args
+        if (a0 == -1 and isinstance(a1, sp.Symbol)) or (
+            a1 == -1 and isinstance(a0, sp.Symbol)
+        ):
+            return True
+    return False
+
+
+def _next_safe_symbol(prefix: str, forbidden: set, counter: List[int]) -> sp.Symbol:
+    reserved = {"table", "array", "det"}
+    while True:
+        name = f"{prefix}{counter[0]}"
+        counter[0] += 1
+        if name not in forbidden and name not in reserved:
+            forbidden.add(name)
+            return sp.Symbol(name)
+
+
+def abstract_coefficients(
+    pols: Sequence[sp.Expr],
+    variables: Sequence[Union[str, sp.Symbol]],
+    parameters: Optional[Sequence[Union[str, sp.Symbol]]] = None,
+    prefix: str = "c",
+    power_op: str = "**",
+) -> Tuple[List[sp.Expr], List[Dict[str, str]], List[sp.Symbol]]:
+    """Replace compound parameter coefficients of monomials in ``pols`` with temporary symbols.
+
+    Sign-canonical deduplication ensures ``expr`` and ``-expr`` share a single symbol.
+    Simple coefficients (integers, rationals, single symbols, or ``-symbol``) are kept as-is.
+
+    Returns ``(abstracted_pols, definitions, coeff_symbols)`` where each entry of
+    ``definitions`` is ``{"symbol": name, "expression": expr_str}``.
+    """
+    vars_list = _normalize_vars(variables)
+    pols_list = [sp.sympify(p) for p in pols]
+    new_vars = _prepare_new_vars(vars_list)
+
+    forbidden = {v.name for v in vars_list} | {v.name for v in new_vars}
+    if parameters is not None:
+        forbidden.update(_normalize_vars(parameters)[i].name for i in range(len(parameters)))
+    for p in pols_list:
+        forbidden.update(s.name for s in p.free_symbols)
+
+    counter = [0]
+    expr_to_sym: Dict[sp.Expr, sp.Symbol] = {}
+    definitions: List[Dict[str, str]] = []
+    coeff_syms: List[sp.Symbol] = []
+    new_pols: List[sp.Expr] = []
+
+    for pol in pols_list:
+        terms = poly_terms_dict(sp.expand(pol), vars_list)
+        acc = sp.S.Zero
+        for mon, coeff in terms.items():
+            coeff_exp = sp.expand(coeff)
+            if _is_simple_coeff(coeff_exp):
+                acc = acc + coeff_exp * mon
+                continue
+
+            if coeff_exp in expr_to_sym:
+                sym = expr_to_sym[coeff_exp]
+                acc = acc + sym * mon
+                continue
+
+            neg_exp = sp.expand(-coeff_exp)
+            if neg_exp in expr_to_sym:
+                sym = expr_to_sym[neg_exp]
+                acc = acc - sym * mon
+                continue
+
+            sym = _next_safe_symbol(prefix, forbidden, counter)
+            expr_to_sym[coeff_exp] = sym
+            coeff_syms.append(sym)
+            expr_s = str(coeff_exp)
+            if power_op != "**":
+                expr_s = expr_s.replace("**", power_op)
+            definitions.append({"symbol": sym.name, "expression": expr_s})
+            acc = acc + sym * mon
+        new_pols.append(acc)
+
+    return new_pols, definitions, coeff_syms
+
+
+def dixon_matrix_coeff_sparse(
+    pols: Sequence[sp.Expr],
+    variables: Sequence[Union[str, sp.Symbol]],
+    parameters: Optional[Sequence[Union[str, sp.Symbol]]] = None,
+    row_order: str = "tdeg",
+    col_order: str = "tdeg",
+    factor_mode: str = "auto",
+    power_op: str = "**",
+    progress_cb: Optional[ProgressCallback] = None,
+) -> Tuple[Tuple[int, int], List[str], List[str], List[Dict[str, Any]], List[Dict[str, str]]]:
+    """Compute the Dixon matrix after abstracting compound monomial coefficients into ``c0, c1, ...``.
+
+    Dramatically reduces symbolic blowup when polynomials have multi-term parameter coefficients
+    (such as ``StewartPlatform7x7``).
+
+    Returns ``(shape, row_headers, col_headers, entries, definitions)``.
+    """
+    t0 = time.perf_counter()
+    abs_pols, definitions, _ = abstract_coefficients(
+        pols, variables, parameters=parameters, prefix="c", power_op=power_op
+    )
+    _emit_progress(
+        progress_cb,
+        f"      Coefficient abstraction: {len(definitions)} compound coefficient symbol(s) "
+        f"created in {time.perf_counter() - t0:.2f}s",
+    )
+    shape, r_strs, c_strs, entries = dixon_matrix_sparse(
+        abs_pols,
+        variables,
+        row_order=row_order,
+        col_order=col_order,
+        factor_mode=factor_mode,
+        power_op=power_op,
+        progress_cb=progress_cb,
+    )
+    return shape, r_strs, c_strs, entries, definitions
+
+
+def _eval_expr_mod_prime(expr: sp.Expr, subst: Dict[sp.Symbol, int], mod: int) -> int:
+    """Evaluate a polynomial/rational SymPy expression modulo prime ``mod``."""
+    val = expr.subs(subst)
+    if val.is_Integer:
+        return int(val) % mod
+    if val.is_Rational:
+        return (int(val.p) * pow(int(val.q), mod - 2, mod)) % mod
+    return int(sp.Integer(val)) % mod
+
+
+def _format_linear_lambda_cell(
+    terms: Sequence[Tuple[int, int]],
+    lam_names: Sequence[str],
+) -> str:
+    """Format a linear combination ``[(lam_idx, int_coeff), ...]`` as a clean expression string."""
+    parts: List[str] = []
+    for lam_idx, coeff in sorted(terms, key=lambda t: t[0]):
+        if coeff == 0:
+            continue
+        neg = coeff < 0
+        ac = -coeff if neg else coeff
+        name = lam_names[lam_idx]
+        body = name if ac == 1 else f"{ac}*{name}"
+        if not parts:
+            parts.append(f"-{body}" if neg else body)
+        else:
+            parts.append((" - " if neg else " + ") + body)
+    return "".join(parts) if parts else "0"
+
+
+def dixon_matrix_lambda_sparse(
+    pols: Sequence[sp.Expr],
+    variables: Sequence[Union[str, sp.Symbol]],
+    parameters: Optional[Sequence[Union[str, sp.Symbol]]] = None,
+    row_order: str = "tdeg",
+    col_order: str = "tdeg",
+    power_op: str = "**",
+    progress_cb: Optional[ProgressCallback] = None,
+) -> Tuple[
+    Tuple[int, int],
+    List[str],
+    List[str],
+    List[Dict[str, Any]],
+    List[Dict[str, str]],
+    Dict[str, Any],
+]:
+    """Compute the Cauchy-Binet Lambda Dixon matrix using incremental column-DFS pruning.
+
+    Decomposes the ``(n+1) x (n+1)`` divided cancellation matrix as ``M_div * F^T`` where
+    ``F`` is the ``(n+1) x M`` coefficient matrix and ``M_div`` is pure-monomial (parameter-free).
+    By Cauchy-Binet:
+        ``Delta(x, x') = sum_{|I|=n+1} det(F[:, I]) * det(M_div[:, I])``
+
+    Each active maximal minor ``det(F[:, I])`` is kept unexpanded as a bracket symbol
+    ``lam0, lam1, ...``, avoiding both parameter-product and permutation blowups (e.g.
+    solving generic 37-parameter ``StewartPlatform7x7`` in ~6 seconds).
+
+    Returns ``(shape, row_headers, col_headers, entries, definitions, lambda_minors_info)``.
+    """
+    mod = (1 << 61) - 1
+    vars_list = _normalize_vars(variables)
+    pols_list = [sp.sympify(p) for p in pols]
+    _validate_system(pols_list, vars_list)
+
+    n_pols = len(pols_list)
+    new_vars = _prepare_new_vars(vars_list)
+
+    t0 = time.perf_counter()
+    _emit_progress(
+        progress_cb,
+        f"[2/5] Building {n_pols}-equation coefficient matrix F and monomial cancellation matrix...",
+    )
+    abs_pols, definitions, coeff_syms = abstract_coefficients(
+        pols_list, vars_list, parameters=parameters, prefix="c", power_op=power_op
+    )
+    F, _, fcol_h = construct_dialytic_matrix(
+        [[sp.S.One] for _ in range(n_pols)], abs_pols, vars_list, order="tdeg"
+    )
+    n_mons = len(fcol_h)
+
+    # Build pure-monomial divided cancellation matrix M_div (n_pols x n_mons)
+    m_rows: List[List[sp.Expr]] = [list(fcol_h)]
+    for i in range(1, n_pols):
+        v, v_ = vars_list[i - 1], new_vars[i - 1]
+        m_rows.append([m.subs(v, v_) for m in m_rows[-1]])
+    for i in range(n_pols - 1, 0, -1):
+        v, v_ = vars_list[i - 1], new_vars[i - 1]
+        m_rows[i] = [
+            _exact_divided_difference(m_rows[i - 1][c], m_rows[i][c], v, v_)
+            for c in range(n_mons)
+        ]
+
+    _emit_progress(
+        progress_cb,
+        f"      Built {n_pols}x{n_mons} coefficient matrix F ({len(definitions)} coeff defs) "
+        f"and monomial M_div in {time.perf_counter() - t0:.2f}s",
+    )
+
+    # Prime specialization mod (2^61 - 1) for incremental linear-independence pruning
+    t_dfs = time.perf_counter()
+    _emit_progress(
+        progress_cb,
+        f"[3/5] Running Cauchy-Binet DFS over {math.comb(n_mons, n_pols):,} "
+        f"{n_pols}-subsets of {n_mons} monomials...",
+    )
+
+    all_param_syms = sorted(
+        (set().union(*(p.free_symbols for p in pols_list)) - set(vars_list))
+        | (set(_normalize_vars(parameters)) if parameters else set()),
+        key=lambda s: s.name,
+    )
+    sub_p: Dict[sp.Symbol, int] = {}
+    prime = 137
+    for sym in all_param_syms:
+        prime = int(sp.nextprime(prime))
+        sub_p[sym] = prime
+
+    # Evaluate abstracted coefficient symbols in order using exact mod arithmetic
+    sym_table_p = {s.name: s for s in all_param_syms}
+    for defn in definitions:
+        c_sym = sp.Symbol(defn["symbol"])
+        orig_expr = sp.sympify(defn["expression"].replace("^", "**"), locals=sym_table_p)
+        sub_p[c_sym] = _eval_expr_mod_prime(orig_expr, sub_p, mod)
+        sym_table_p[c_sym.name] = c_sym
+
+    F_cols_num: List[List[int]] = [
+        [_eval_expr_mod_prime(F[r, c], sub_p, mod) for r in range(n_pols)]
+        for c in range(n_mons)
+    ]
+
+    sub_v: Dict[sp.Symbol, int] = {}
+    for sym in vars_list + new_vars:
+        prime = int(sp.nextprime(prime))
+        sub_v[sym] = prime
+    M_cols_num: List[List[int]] = [
+        [_eval_expr_mod_prime(m_rows[r][c], sub_v, mod) for r in range(n_pols)]
+        for c in range(n_mons)
+    ]
+
+    # Encode M_div entries as packed-exponent integer polynomial dicts in (new_vars + vars)
+    all_v = list(new_vars) + list(vars_list)
+    col_degs = [0] * len(all_v)
+    raw_m_polys: List[List[Optional[Dict[Tuple[int, ...], int]]]] = [
+        [None] * n_mons for _ in range(n_pols)
+    ]
+    for r in range(n_pols):
+        for c in range(n_mons):
+            e = m_rows[r][c]
+            if e == 0:
+                continue
+            poly_d = sp.Poly(e, *all_v).as_dict()
+            int_d = {exps: int(val) for exps, val in poly_d.items() if val != 0}
+            raw_m_polys[r][c] = int_d
+            for exps in int_d.keys():
+                for k, ex in enumerate(exps):
+                    if ex > col_degs[k]:
+                        col_degs[k] = ex
+
+    radices = [d * n_pols + 1 for d in col_degs]
+    strides: List[int] = []
+    stride = 1
+    for rad_i in radices:
+        strides.append(stride)
+        stride *= rad_i
+
+    M_cols_poly: List[List[Dict[int, int]]] = [
+        [{} for _ in range(n_pols)] for _ in range(n_mons)
+    ]
+    for r in range(n_pols):
+        for c in range(n_mons):
+            int_d = raw_m_polys[r][c]
+            if not int_d:
+                continue
+            packed: Dict[int, int] = {}
+            for exps, val in int_d.items():
+                key = 0
+                for ex, s_i in zip(exps, strides):
+                    if ex:
+                        key += ex * s_i
+                packed[key] = val
+            M_cols_poly[c][r] = packed
+
+    def _add_basis_vec(
+        basis: List[Tuple[int, List[int]]], vec: List[int]
+    ) -> Optional[List[Tuple[int, List[int]]]]:
+        v = vec[:]
+        for piv_idx, bvec in basis:
+            coeff = v[piv_idx]
+            if coeff:
+                for j in range(piv_idx, n_pols):
+                    v[j] = (v[j] - coeff * bvec[j]) % mod
+        for j in range(n_pols):
+            if v[j]:
+                inv = pow(v[j], mod - 2, mod)
+                for k in range(j, n_pols):
+                    v[k] = (v[k] * inv) % mod
+                return basis + [(j, v)]
+        return None
+
+    # Precompute row-support bitmasks for both F and M_div to prune impossible branches
+    f_row_masks = [
+        sum(1 << c for c in range(n_mons) if F_cols_num[c][r] != 0)
+        for r in range(n_pols)
+    ]
+    m_row_masks = [
+        sum(1 << c for c in range(n_mons) if M_cols_num[c][r] != 0)
+        for r in range(n_pols)
+    ]
+    all_row_masks = f_row_masks + m_row_masks
+    suffix_masks = [0] * (n_mons + 1)
+    for c in range(n_mons - 1, -1, -1):
+        suffix_masks[c] = suffix_masks[c + 1] | (1 << c)
+
+    active_cols_list: List[Tuple[int, ...]] = []
+    cell_terms: Dict[int, List[Tuple[int, int]]] = {}
+    full_rows_key = tuple(range(n_pols))
+    last_log = [t_dfs]
+
+    def _dfs(
+        start: int,
+        depth: int,
+        chosen: Tuple[int, ...],
+        mask: int,
+        f_basis: List[Tuple[int, List[int]]],
+        m_basis: List[Tuple[int, List[int]]],
+        poly_minors: Dict[Tuple[int, ...], Dict[int, int]],
+    ) -> None:
+        rem = n_pols - depth
+        if rem == 0:
+            det_d = poly_minors.get(full_rows_key)
+            if det_d:
+                lam_idx = len(active_cols_list)
+                active_cols_list.append(chosen)
+                for k, v in det_d.items():
+                    lst = cell_terms.get(k)
+                    if lst is None:
+                        cell_terms[k] = [(lam_idx, v)]
+                    else:
+                        lst.append((lam_idx, v))
+                if progress_cb is not None and (lam_idx & 1023) == 0:
+                    now = time.perf_counter()
+                    if (now - last_log[0]) >= 2.0:
+                        _emit_progress(
+                            progress_cb,
+                            f"      Cauchy-Binet DFS: {lam_idx:,} active minors found, "
+                            f"{len(cell_terms):,} cells populated ({now - t_dfs:.1f}s)...",
+                        )
+                        last_log[0] = now
+            return
+
+        avail = mask | suffix_masks[start]
+        for rm in all_row_masks:
+            if (rm & avail) == 0:
+                return
+
+        for c in range(start, n_mons - rem + 1):
+            nf = _add_basis_vec(f_basis, F_cols_num[c])
+            if nf is None:
+                continue
+            nm = _add_basis_vec(m_basis, M_cols_num[c])
+            if nm is None:
+                continue
+
+            col_p = M_cols_poly[c]
+            new_pm: Dict[Tuple[int, ...], Dict[int, int]] = {}
+            for rows_t, md in poly_minors.items():
+                for r in range(n_pols):
+                    ed = col_p[r]
+                    if not ed or r in rows_t:
+                        continue
+                    pos = 0
+                    for x in rows_t:
+                        if x > r:
+                            pos += 1
+                    nr = tuple(sorted(rows_t + (r,)))
+                    acc = new_pm.get(nr)
+                    if acc is None:
+                        acc = {}
+                        new_pm[nr] = acc
+                    if pos % 2:
+                        for ka, va in md.items():
+                            for kb, vb in ed.items():
+                                k = ka + kb
+                                acc[k] = acc.get(k, 0) - va * vb
+                    else:
+                        for ka, va in md.items():
+                            for kb, vb in ed.items():
+                                k = ka + kb
+                                acc[k] = acc.get(k, 0) + va * vb
+
+            new_pm = {
+                rk: {k: v for k, v in d.items() if v} for rk, d in new_pm.items()
+            }
+            new_pm = {rk: d for rk, d in new_pm.items() if d}
+            if not new_pm:
+                continue
+
+            _dfs(c + 1, depth + 1, chosen + (c,), mask | (1 << c), nf, nm, new_pm)
+
+    _dfs(0, 0, (), 0, [], [], {(): {0: 1}})
+    _emit_progress(
+        progress_cb,
+        f"      Cauchy-Binet DFS complete in {time.perf_counter() - t_dfs:.2f}s: "
+        f"{len(active_cols_list):,} active minors, {len(cell_terms):,} nonzero cells",
+    )
+
+    if not cell_terms:
+        empty_info = {
+            "monomials": [
+                str(m).replace("**", power_op) if power_op != "**" else str(m)
+                for m in fcol_h
+            ],
+            "coeff_matrix_shape": [n_pols, n_mons],
+            "coeff_matrix_entries": [],
+            "minors": [],
+        }
+        return (0, 0), [], [], [], definitions, empty_info
+
+    # Assign safe non-colliding names lam0, lam1, ...
+    t_pack = time.perf_counter()
+    _emit_progress(progress_cb, "[4/5] Assembling sparse Lambda Dixon matrix...")
+
+    forbidden = (
+        {v.name for v in vars_list}
+        | {v.name for v in new_vars}
+        | {s.name for s in all_param_syms}
+        | {s.name for s in coeff_syms}
+    )
+    lam_counter = [0]
+    lam_names = [
+        _next_safe_symbol("lam", forbidden, lam_counter).name
+        for _ in range(len(active_cols_list))
+    ]
+
+    # Unpack packed keys into (row_exps, col_exps) -> terms
+    n_r = len(new_vars)
+    cell_by_rc: Dict[Tuple[Tuple[int, ...], Tuple[int, ...]], List[Tuple[int, int]]] = {}
+    row_exps_set = set()
+    col_exps_set = set()
+
+    for key, terms_list in cell_terms.items():
+        rem = key
+        full_exps: List[int] = []
+        for rad_i in radices:
+            rem, e = divmod(rem, rad_i)
+            full_exps.append(e)
+        r_exps = tuple(full_exps[:n_r])
+        c_exps = tuple(full_exps[n_r:])
+        row_exps_set.add(r_exps)
+        col_exps_set.add(c_exps)
+        cell_by_rc[(r_exps, c_exps)] = terms_list
+
+    def _exps_to_mon(exps: Tuple[int, ...], syms: Sequence[sp.Symbol]) -> sp.Expr:
+        mon = sp.S.One
+        for sym, exp in zip(syms, exps):
+            if exp:
+                mon = mon * (sym ** exp)
+        return mon
+
+    row_mon_to_exps = {_exps_to_mon(e, new_vars): e for e in row_exps_set}
+    col_mon_to_exps = {_exps_to_mon(e, vars_list): e for e in col_exps_set}
+    row_headers = sort_monomials(row_mon_to_exps.keys(), new_vars, order=row_order)
+    col_headers = sort_monomials(col_mon_to_exps.keys(), vars_list, order=col_order)
+    row_exps_ordered = [row_mon_to_exps[m] for m in row_headers]
+    col_exps_ordered = [col_mon_to_exps[m] for m in col_headers]
+
+    n_rows = len(row_headers)
+    n_cols = len(col_headers)
+    formatted_entries: List[Dict[str, Any]] = []
+    for r_i, r_e in enumerate(row_exps_ordered):
+        for c_i, c_e in enumerate(col_exps_ordered):
+            t_list = cell_by_rc.get((r_e, c_e))
+            if not t_list:
+                continue
+            formatted_entries.append(
+                {
+                    "row": r_i,
+                    "col": c_i,
+                    "value": _format_linear_lambda_cell(t_list, lam_names),
+                }
+            )
+
+    # Serialize sparse coefficient matrix F and active minors
+    coeff_matrix_entries: List[Dict[str, Any]] = []
+    for r in range(n_pols):
+        for c in range(n_mons):
+            val = F[r, c]
+            if val != 0:
+                val_s = str(val)
+                if power_op != "**":
+                    val_s = val_s.replace("**", power_op)
+                coeff_matrix_entries.append({"row": r, "col": c, "value": val_s})
+
+    minors_list = [
+        {"symbol": lam_names[idx], "cols": list(cols_t)}
+        for idx, cols_t in enumerate(active_cols_list)
+    ]
+
+    lambda_minors_info: Dict[str, Any] = {
+        "monomials": [
+            str(m).replace("**", power_op) if power_op != "**" else str(m)
+            for m in fcol_h
+        ],
+        "coeff_matrix_shape": [n_pols, n_mons],
+        "coeff_matrix_entries": coeff_matrix_entries,
+        "minors": minors_list,
+    }
+
+    density = (len(formatted_entries) * 100.0 / (n_rows * n_cols)) if (n_rows * n_cols) else 0.0
+    _emit_progress(
+        progress_cb,
+        f"      Assembled {n_rows}x{n_cols} Lambda Dixon matrix "
+        f"({len(formatted_entries):,} nonzeros, {density:.2f}% dense, "
+        f"{len(minors_list):,} active minors) in {time.perf_counter() - t_pack:.2f}s",
+    )
+
+    r_strs = [str(h).replace("**", power_op) if power_op != "**" else str(h) for h in row_headers]
+    c_strs = [str(h).replace("**", power_op) if power_op != "**" else str(h) for h in col_headers]
+    return (
+        (n_rows, n_cols),
+        r_strs,
+        c_strs,
+        formatted_entries,
+        definitions,
+        lambda_minors_info,
+    )
 
 
 def dixon_mults(

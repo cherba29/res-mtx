@@ -198,6 +198,7 @@ def format_sparse_entries_data(
     col_headers: Sequence[str],
     entries: List[Dict[str, Any]],
     total_time: float,
+    representation: str = "expanded",
 ) -> Dict[str, Any]:
     """Assemble the YAML ``matrix`` dict from pre-formatted sparse entries."""
     n_rows, n_cols = shape
@@ -207,6 +208,7 @@ def format_sparse_entries_data(
     return {
         "name": name,
         "type": matrix_type,
+        "representation": representation,
         "shape": [n_rows, n_cols],
         "row_headers": list(row_headers),
         "col_headers": list(col_headers),
@@ -370,17 +372,60 @@ def load_output_sparse(
     return (n_rows, n_cols), entries, doc
 
 
-def load_output_matrix(path: Union[str, Path]) -> Tuple[sp.Matrix, Dict[str, Any]]:
-    """Load an output YAML file back into a SymPy Matrix and full document dict."""
+def load_output_matrix(
+    path: Union[str, Path],
+    expand_definitions: bool = False,
+) -> Tuple[sp.Matrix, Dict[str, Any]]:
+    """Load an output YAML file back into a SymPy Matrix and full document dict.
+
+    When ``expand_definitions=True`` and the YAML uses ``coeff`` or ``lambda`` mode,
+    substitutes ``lambda_minors`` determinants and ``definitions`` back into the matrix
+    to recover expressions in the original parameters.
+    """
     (n_rows, n_cols), entries, doc = load_output_sparse(path)
-    var_names = doc.get("variables", [])
-    sym_table = {v: sp.Symbol(v) for v in var_names}
+    var_names = [str(v) for v in doc.get("variables", [])]
+    sym_table: Dict[str, sp.Symbol] = {v: sp.Symbol(v) for v in var_names}
+
+    for defn in doc.get("definitions", []):
+        name = str(defn["symbol"])
+        sym_table[name] = sp.Symbol(name)
+
+    lam_info = doc.get("lambda_minors")
+    if isinstance(lam_info, dict):
+        for minor in lam_info.get("minors", []):
+            name = str(minor["symbol"])
+            sym_table[name] = sp.Symbol(name)
 
     grid = [[sp.S.Zero] * n_cols for _ in range(n_rows)]
     for r, c, val_str in entries:
         grid[r][c] = parse_polynomial(val_str, sym_table)
 
-    return sp.Matrix(n_rows, n_cols, lambda r, c: grid[r][c]), doc
+    mat = sp.Matrix(n_rows, n_cols, lambda r, c: grid[r][c])
+
+    if expand_definitions:
+        if isinstance(lam_info, dict):
+            f_rows, f_cols = lam_info["coeff_matrix_shape"]
+            f_grid = [[sp.S.Zero] * f_cols for _ in range(f_rows)]
+            for item in lam_info.get("coeff_matrix_entries", []):
+                f_grid[int(item["row"])][int(item["col"])] = parse_polynomial(
+                    str(item["value"]), sym_table
+                )
+            f_mat = sp.Matrix(f_rows, f_cols, lambda r, c: f_grid[r][c])
+            lam_subs = {
+                sym_table[str(m["symbol"])]: f_mat[:, [int(c) for c in m["cols"]]].det()
+                for m in lam_info.get("minors", [])
+            }
+            mat = mat.subs(lam_subs)
+
+        defs = doc.get("definitions", [])
+        if defs:
+            def_subs = {
+                sym_table[str(d["symbol"])]: parse_polynomial(str(d["expression"]), sym_table)
+                for d in defs
+            }
+            mat = mat.subs(def_subs)
+
+    return mat, doc
 
 
 def write_output_yaml(document: Dict[str, Any], path: Union[str, Path]) -> None:

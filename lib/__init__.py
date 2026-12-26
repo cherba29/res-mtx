@@ -6,9 +6,12 @@ from .dialytic import (
     sort_monomials,
 )
 from .dixon import (
+    abstract_coefficients,
     cancelation_div_matrix,
     cancelation_matrix,
     dixon_matrix,
+    dixon_matrix_coeff_sparse,
+    dixon_matrix_lambda_sparse,
     dixon_matrix_sparse,
     dixon_mults,
     dixon_polynomial,
@@ -20,10 +23,13 @@ from .dixon import (
 )
 
 __all__ = [
+    "abstract_coefficients",
     "cancelation_div_matrix",
     "cancelation_matrix",
     "construct_dialytic_matrix",
     "dixon_matrix",
+    "dixon_matrix_coeff_sparse",
+    "dixon_matrix_lambda_sparse",
     "dixon_matrix_sparse",
     "dixon_mults",
     "dixon_polynomial",
