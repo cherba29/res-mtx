@@ -37,6 +37,7 @@ class Problem:
     polynomials: List[sp.Expr]
     raw_polynomials: List[str] = field(default_factory=list)
     time_limit: Optional[float] = None
+    multipliers: Optional[List[List[sp.Expr]]] = None
 
 
 def parse_polynomial(
@@ -97,6 +98,15 @@ def load_problem(path: Union[str, Path]) -> Problem:
     raw_tl = data.get("time_limit")
     time_limit = float(raw_tl) if raw_tl is not None else None
 
+    raw_mults = data.get("multipliers")
+    parsed_mults: Optional[List[List[sp.Expr]]] = None
+    if raw_mults is not None:
+        var_table = {s.name: s for s in variables}
+        parsed_mults = [
+            [parse_polynomial(str(m), var_table) for m in group]
+            for group in raw_mults
+        ]
+
     return Problem(
         name=name,
         nickname=nickname,
@@ -106,6 +116,7 @@ def load_problem(path: Union[str, Path]) -> Problem:
         polynomials=polynomials,
         raw_polynomials=raw_pols,
         time_limit=time_limit,
+        multipliers=parsed_mults,
     )
 
 

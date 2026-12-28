@@ -2,6 +2,9 @@
 
 from .dialytic import (
     construct_dialytic_matrix,
+    dialytic_matrix_sparse,
+    dixon_multipliers,
+    macaulay_multipliers,
     size_dialytic_matrix,
     sort_monomials,
 )
@@ -21,23 +24,40 @@ from .dixon import (
     rsc,
     rsc_criteria,
 )
+from .runner import (
+    add_common_cli_args,
+    format_summary_table,
+    make_logger,
+    run_directory_to_matrices,
+    run_problem_to_matrix,
+    run_with_timeout,
+)
 
 __all__ = [
     "abstract_coefficients",
+    "add_common_cli_args",
     "cancelation_div_matrix",
     "cancelation_matrix",
     "construct_dialytic_matrix",
+    "dialytic_matrix_sparse",
     "dixon_matrix",
     "dixon_matrix_coeff_sparse",
     "dixon_matrix_lambda_sparse",
     "dixon_matrix_sparse",
+    "dixon_multipliers",
     "dixon_mults",
     "dixon_polynomial",
+    "format_summary_table",
     "lambda_matrix",
+    "macaulay_multipliers",
+    "make_logger",
     "polynomial_to_matrix",
     "random_specialize",
     "rsc",
     "rsc_criteria",
+    "run_directory_to_matrices",
+    "run_problem_to_matrix",
+    "run_with_timeout",
     "size_dialytic_matrix",
     "sort_monomials",
 ]
