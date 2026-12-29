@@ -417,7 +417,7 @@ polynomials:
 | `output.yaml` | `output.mpl` | Default output Dixon matrix |
 | `output.slp` | — | Default SLP output for `slp-poly` |
 | `pol-systems/*.yaml` | `pol-systems/*.mpl` | Sample systems (`EquLorentz`, `KSY94-exp`, `LSY89prb`, `KissingCircles`, `PDE`) |
-| `tests/test_res_mtx.py` | — | Pytest suite verifying algebra, Maple parity, YAML I/O, CLI, and timeouts |
+| `*_test.py`, `lib/*_test.py` | — | Co-located pytest suites (one per Python module) verifying algebra, Maple parity, YAML I/O, CLI, and timeouts |
 
 ---
 
